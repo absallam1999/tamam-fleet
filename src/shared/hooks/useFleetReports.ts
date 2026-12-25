@@ -11,6 +11,20 @@ import type {
 } from "@shared/types";
 
 // ============================================
+// Constants
+// ============================================
+
+const MAX_PAGE_SIZE = 100;
+
+const TERMINAL_TRIP_STATUSES = new Set([
+  "delivered",
+  "cancelled",
+  "completed",
+  "partiallycompleted",
+  "failed",
+]);
+
+// ============================================
 // Query keys
 // ============================================
 
@@ -38,6 +52,8 @@ export const REPORTS_DRIVERS_KEY = "fleet-reports-drivers";
 
 export interface ReportOrderFilters {
   status?: string;
+  driverId?: string;
+  areaId?: string;
   from?: string;
   to?: string;
   pageIndex?: number;
@@ -55,6 +71,13 @@ export interface DriverPerformanceSummary {
   isOnline: boolean;
   isVerified: boolean;
   status: "available" | "on_trip" | "off_duty";
+
+  // V2 Insurance & Wallet fields
+  hasActiveInsurance: boolean;
+  insuranceValidUntil: string | null;
+  walletBalance: number;
+  isBlockedForCashOrders: boolean;
+
   rating: number;
   totalDeliveries: number;
   todayDeliveries: number;
@@ -66,11 +89,17 @@ export interface DriverPerformanceSummary {
 
 export interface OrderSummary {
   id: string;
+  customerOrderId: string;
+  deliveryTripId: string | null;
   orderNumber: string;
+  deliveryMode: string | null;
   customerName: string;
   storeName: string;
+  storeNameAr: string | null;
   driverName?: string;
   status: string;
+  paymentMethod: string;
+  cashToCollect: number;
   totalAmount: number;
   createdAt: string;
 }
@@ -79,12 +108,37 @@ export interface OrderSummary {
 // Helpers
 // ============================================
 
+function unwrapPayload<T = unknown>(raw: unknown): T | null {
+  let payload: any = raw;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      break;
+    }
+    if (Array.isArray(payload.items)) {
+      break;
+    }
+    if (payload.data !== undefined) {
+      payload = payload.data;
+      continue;
+    }
+    break;
+  }
+  return (payload ?? null) as T | null;
+}
+
+function extractItems<T>(raw: unknown): T[] {
+  const payload = unwrapPayload<PagedResult<T> | T[]>(raw);
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  return Array.isArray(payload.items) ? payload.items : [];
+}
+
 function deriveDriverStatus(
   d: DriverSupervisionDto,
 ): "available" | "on_trip" | "off_duty" {
   if (d.activeOrderId) {
     const s = (d.activeOrderStatus ?? "").toLowerCase();
-    if (s !== "delivered" && s !== "cancelled" && s !== "failed") {
+    if (!TERMINAL_TRIP_STATUSES.has(s)) {
       return "on_trip";
     }
   }
@@ -100,6 +154,10 @@ function mapDriver(d: DriverSupervisionDto): DriverPerformanceSummary {
     isOnline: d.isOnline,
     isVerified: d.isVerified,
     status: deriveDriverStatus(d),
+    hasActiveInsurance: Boolean(d.hasActiveInsurance),
+    insuranceValidUntil: d.insuranceValidUntil ?? null,
+    walletBalance: typeof d.walletBalance === "number" ? d.walletBalance : 0,
+    isBlockedForCashOrders: Boolean(d.isBlockedForCashOrders),
     rating: d.rating,
     totalDeliveries: d.totalDeliveries,
     todayDeliveries: d.todayDeliveries,
@@ -112,12 +170,18 @@ function mapDriver(d: DriverSupervisionDto): DriverPerformanceSummary {
 
 function mapOrder(o: SupervisorOrderDto): OrderSummary {
   return {
-    id: o.orderId,
-    orderNumber: o.orderNumber ?? `#${o.orderId.slice(0, 8)}`,
+    id: o.storeOrderId,
+    customerOrderId: o.customerOrderId,
+    deliveryTripId: o.deliveryTripId ?? null,
+    orderNumber: o.orderNumber ?? `#${o.storeOrderId.slice(0, 8)}`,
+    deliveryMode: o.deliveryMode ?? null,
     customerName: o.customerName ?? "",
-    storeName: o.storeName ?? "",
+    storeName: o.storeName ?? o.storeNameAr ?? "",
+    storeNameAr: o.storeNameAr ?? null,
     driverName: o.driverName ?? undefined,
     status: o.status ?? "",
+    paymentMethod: o.paymentMethod ?? "",
+    cashToCollect: typeof o.cashToCollect === "number" ? o.cashToCollect : 0,
     totalAmount: o.totalAmount,
     createdAt: o.createdAt,
   };
@@ -129,13 +193,13 @@ function mapOrder(o: SupervisorOrderDto): OrderSummary {
 
 export function useReports(filters: ReportOrderFilters = {}) {
   // ── Dashboard ──
-  const dashboardQ = useQuery<SupervisorDashboardDto>({
+  const dashboardQ = useQuery<SupervisorDashboardDto | null>({
     queryKey: REPORTS_KEYS.dashboard(),
     queryFn: async () => {
       const res = await apiClient.get<SupervisorDashboardDto>(
         ENDPOINTS.SUPERVISOR.DASHBOARD,
       );
-      return res.data;
+      return unwrapPayload<SupervisorDashboardDto>(res);
     },
     staleTime: 60_000,
   });
@@ -144,11 +208,14 @@ export function useReports(filters: ReportOrderFilters = {}) {
   const ordersQ = useQuery<SupervisorOrderDto[]>({
     queryKey: REPORTS_KEYS.orders(filters),
     queryFn: async () => {
+      const requestedSize = filters.pageSize ?? MAX_PAGE_SIZE;
       const params: Record<string, string | number> = {
         PageIndex: filters.pageIndex ?? 1,
-        PageSize: filters.pageSize ?? 200,
+        PageSize: Math.min(Math.max(1, requestedSize), MAX_PAGE_SIZE),
       };
       if (filters.status) params.Status = filters.status;
+      if (filters.driverId) params.DriverId = filters.driverId;
+      if (filters.areaId) params.AreaId = filters.areaId;
       if (filters.from) params.From = filters.from;
       if (filters.to) params.To = filters.to;
 
@@ -156,7 +223,7 @@ export function useReports(filters: ReportOrderFilters = {}) {
         ENDPOINTS.SUPERVISOR.ORDERS,
         params,
       );
-      return res.data?.items ?? [];
+      return extractItems<SupervisorOrderDto>(res);
     },
     staleTime: 30_000,
   });
@@ -167,9 +234,9 @@ export function useReports(filters: ReportOrderFilters = {}) {
     queryFn: async () => {
       const res = await apiClient.get<PagedResult<SupervisorOrderDto>>(
         ENDPOINTS.SUPERVISOR.ORDERS_UNASSIGNED,
-        { PageIndex: 1, PageSize: 100 },
+        { PageIndex: 1, PageSize: MAX_PAGE_SIZE },
       );
-      return res.data?.items ?? [];
+      return extractItems<SupervisorOrderDto>(res);
     },
     staleTime: 30_000,
   });
@@ -180,9 +247,9 @@ export function useReports(filters: ReportOrderFilters = {}) {
     queryFn: async () => {
       const res = await apiClient.get<PagedResult<DriverSupervisionDto>>(
         ENDPOINTS.SUPERVISOR.DRIVERS,
-        { PageIndex: 1, PageSize: 1000 },
+        { PageIndex: 1, PageSize: MAX_PAGE_SIZE },
       );
-      return res.data?.items ?? [];
+      return extractItems<DriverSupervisionDto>(res);
     },
     staleTime: 60_000,
   });
@@ -194,7 +261,7 @@ export function useReports(filters: ReportOrderFilters = {}) {
       const res = await apiClient.get<AreaSummaryDto[]>(
         ENDPOINTS.SUPERVISOR.AREAS,
       );
-      return res.data ?? [];
+      return extractItems<AreaSummaryDto>(res);
     },
     staleTime: 60_000,
   });
@@ -220,10 +287,29 @@ export function useReports(filters: ReportOrderFilters = {}) {
     return map;
   }, [ordersQ.data]);
 
+  const paymentMethodBreakdown = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const o of ordersQ.data ?? []) {
+      const key = o.paymentMethod || "Unknown";
+      map[key] = (map[key] ?? 0) + 1;
+    }
+    return map;
+  }, [ordersQ.data]);
+
   const totalOrderValue = useMemo(
     () =>
       (ordersQ.data ?? []).reduce(
         (sum, o) => sum + (Number.isFinite(o.totalAmount) ? o.totalAmount : 0),
+        0,
+      ),
+    [ordersQ.data],
+  );
+
+  const cashToCollectTotal = useMemo(
+    () =>
+      (ordersQ.data ?? []).reduce(
+        (sum, o) =>
+          sum + (Number.isFinite(o.cashToCollect) ? o.cashToCollect : 0),
         0,
       ),
     [ordersQ.data],
@@ -242,19 +328,17 @@ export function useReports(filters: ReportOrderFilters = {}) {
   const unassignedOrderCount = unassignedQ.data?.length ?? 0;
 
   const isLoading =
-    dashboardQ.isLoading ||
-    ordersQ.isLoading ||
-    driversQ.isLoading;
+    dashboardQ.isLoading || ordersQ.isLoading || driversQ.isLoading;
 
   const isError = dashboardQ.isError;
   const error = dashboardQ.error as Error | null;
 
   const refetch = () => {
-    dashboardQ.refetch();
-    ordersQ.refetch();
-    unassignedQ.refetch();
-    driversQ.refetch();
-    if (!dashboardQ.data?.areas) areasQ.refetch();
+    void dashboardQ.refetch();
+    void ordersQ.refetch();
+    void unassignedQ.refetch();
+    void driversQ.refetch();
+    if (!dashboardQ.data?.areas) void areasQ.refetch();
   };
 
   return {
@@ -267,7 +351,9 @@ export function useReports(filters: ReportOrderFilters = {}) {
 
     // Analytics
     orderStatusBreakdown,
+    paymentMethodBreakdown,
     totalOrderValue,
+    cashToCollectTotal,
     averageOrderValue,
 
     // Status
