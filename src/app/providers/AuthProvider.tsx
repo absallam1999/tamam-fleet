@@ -61,14 +61,12 @@ export interface LoginCredentials {
 
 export interface SendOtpCredentials {
   phoneNumber: string;
-  /** Defaults to "Supervisor". */
   role?: UserRole;
 }
 
 export interface VerifyOtpCredentials {
   phoneNumber: string;
   code: string;
-  /** Defaults to "Supervisor". */
   role?: UserRole;
 }
 
@@ -108,17 +106,19 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 // ============================================
-// Constants
+// Constants & helpers
 // ============================================
 
-const ACCESS_TOKEN_KEY = "fleet-supervisor-access-token";
-const REFRESH_TOKEN_KEY = "fleet-supervisor-refresh-token";
 const USER_DATA_KEY = "fleet-supervisor-user-data";
 const DEFAULT_ROLE: UserRole = "Supervisor";
 
-// ============================================
-// Error extraction
-// ============================================
+const LEGACY_TOKEN_KEYS = [
+  "fleet-supervisor-access-token",
+  "fleet-supervisor-refresh-token",
+  "fleet-access-token",
+  "fleet-refresh-token",
+  "token",
+] as const;
 
 function extractErrorMessage(data: unknown, fallback: string): string {
   if (!data) return fallback;
@@ -139,35 +139,18 @@ function extractErrorMessage(data: unknown, fallback: string): string {
   return fallback;
 }
 
-// ============================================
-// Token & user storage
-// ============================================
-
-function getStoredTokens(): AuthTokens | null {
+function getCsrfToken(): string | null {
   try {
-    const accessToken = localStorage.getItem(ACCESS_TOKEN_KEY);
-    const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
-    if (accessToken && refreshToken) return { accessToken, refreshToken };
-    return null;
+    const match = document.cookie.match(/(?:^|;\s*)tamam_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
   } catch {
     return null;
   }
 }
 
-function storeTokens(tokens: AuthTokens): void {
-  try {
-    localStorage.setItem(ACCESS_TOKEN_KEY, tokens.accessToken);
-    localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refreshToken);
-  } catch {}
-}
-
-function clearTokens(): void {
-  try {
-    localStorage.removeItem(ACCESS_TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
-    localStorage.removeItem(USER_DATA_KEY);
-  } catch {}
-}
+// ============================================
+// User storage
+// ============================================
 
 function getStoredUser(): FleetSupervisor | null {
   try {
@@ -200,26 +183,23 @@ function getStoredUser(): FleetSupervisor | null {
 function storeUser(user: FleetSupervisor): void {
   try {
     localStorage.setItem(USER_DATA_KEY, JSON.stringify(user));
-  } catch {}
+  } catch {
+    /* ignore quota */
+  }
+}
+
+function clearUserData(): void {
+  try {
+    localStorage.removeItem(USER_DATA_KEY);
+    LEGACY_TOKEN_KEYS.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* ignore */
+  }
 }
 
 // ============================================
-// Token / user builders
+// User builder
 // ============================================
-
-function extractTokens(
-  responseData: Record<string, unknown>,
-): AuthTokens | null {
-  const inner = (responseData.data as Record<string, unknown>) ?? responseData;
-  const token =
-    (inner.token as string) ?? (responseData.token as string) ?? undefined;
-  if (!token) return null;
-  const refreshToken =
-    (inner.refreshToken as string) ??
-    (responseData.refreshToken as string) ??
-    token;
-  return { accessToken: token, refreshToken };
-}
 
 function buildFleetSupervisor(
   responseData: Record<string, unknown>,
@@ -267,13 +247,12 @@ function buildFleetSupervisor(
 // Session check
 // ============================================
 
-async function validateSession(accessToken: string): Promise<boolean> {
+async function validateSession(): Promise<boolean> {
   try {
     const response = await fetch(getApiUrl(ENDPOINTS.SUPERVISOR.DASHBOARD), {
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
     });
     return response.ok;
   } catch {
@@ -302,8 +281,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const clearError = useCallback(() => setError(null), []);
 
   const getAccessToken = useCallback((): string | null => {
-    const tokens = getStoredTokens();
-    return tokens?.accessToken || null;
+    return null;
   }, []);
 
   // ---------- refresh token ----------
@@ -311,28 +289,27 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     if (isRefreshing.current && refreshPromise.current) {
       return refreshPromise.current;
     }
-    const tokens = getStoredTokens();
-    if (!tokens?.refreshToken) return null;
+
+    // User cache is the "logged in on this browser" marker. Without it,
+    // treat the session as anonymous.
+    if (!getStoredUser()) return null;
 
     isRefreshing.current = true;
     refreshPromise.current = (async () => {
       try {
+        const csrf = getCsrfToken();
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+        };
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+
         const response = await fetch(getApiUrl(ENDPOINTS.AUTH.REFRESH_TOKEN), {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            token: tokens.accessToken,
-            refreshToken: tokens.refreshToken,
-          }),
+          headers,
+          credentials: "include",
         });
         if (!response.ok) throw new Error("refresh failed");
-        const data = await response.json();
-        const newTokens = extractTokens(data);
-        if (newTokens) {
-          storeTokens(newTokens);
-          return newTokens.accessToken;
-        }
-        return null;
+        return getStoredUser()?.id ?? "ok";
       } catch {
         return null;
       } finally {
@@ -344,16 +321,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     return refreshPromise.current;
   }, []);
 
-  // ---------- refresh profile (GET /api/supervisor/profile) ----------
+  // ---------- refresh profile ----------
   const refreshProfile = useCallback(async (): Promise<void> => {
-    const token = getStoredTokens()?.accessToken;
-    if (!token) return;
+    if (!getStoredUser()) return;
     try {
       const response = await fetch(getApiUrl(ENDPOINTS.SUPERVISOR.PROFILE), {
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { Accept: "application/json" },
+        credentials: "include",
       });
       if (!response.ok) return;
       const json = await response.json().catch(() => null);
@@ -389,32 +363,26 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   useEffect(() => {
     const initSession = async (): Promise<void> => {
       const storedUser = getStoredUser();
-      const storedTokens = getStoredTokens();
-
-      if ((storedUser && !storedTokens) || (!storedUser && storedTokens)) {
-        clearTokens();
-        setUser(null);
-        setIsLoading(false);
-        return;
-      }
-      if (!storedTokens) {
+      if (!storedUser) {
+        clearUserData();
         setUser(null);
         setIsLoading(false);
         return;
       }
 
       try {
-        const newToken = await refreshToken();
-        if (!newToken) {
-          const isValid = await validateSession(storedTokens.accessToken);
-          if (isValid) setUser(storedUser);
-          else {
-            clearTokens();
-            setUser(null);
-          }
-        } else {
+        const refreshed = await refreshToken();
+        if (refreshed) {
           setUser(storedUser);
           void refreshProfile();
+        } else {
+          const valid = await validateSession();
+          if (valid) {
+            setUser(storedUser);
+          } else {
+            clearUserData();
+            setUser(null);
+          }
         }
       } catch {
         setUser(storedUser);
@@ -422,7 +390,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setIsLoading(false);
     };
     initSession();
-  }, [refreshToken]);
+  }, [refreshToken, refreshProfile]);
 
   // ---------- periodic refresh ----------
   useEffect(() => {
@@ -442,9 +410,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     async (credentials: LoginCredentials): Promise<void> => {
       setError(null);
 
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const response = await fetch(getApiUrl(ENDPOINTS.AUTH.LOGIN), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           phoneNumber: credentials.phoneNumber.trim(),
           password: credentials.password,
@@ -460,21 +435,19 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         throw new Error(message);
       }
 
-      const tokens = extractTokens(responseData ?? {});
-      if (!tokens) {
-        const message = "لم يتم استلام رمز الوصول من الخادم";
-        setError(message);
-        throw new Error(message);
-      }
-
-      storeTokens(tokens);
+      // Cookies are set by the server
       const newUser = buildFleetSupervisor(
         responseData ?? {},
         credentials.phoneNumber,
       );
+      if (!newUser.id) {
+        const message = "لم يتم استلام بيانات المستخدم من الخادم";
+        setError(message);
+        throw new Error(message);
+      }
+
       storeUser(newUser);
       setUser(newUser);
-
       void refreshProfile();
     },
     [refreshProfile],
@@ -483,19 +456,21 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   // ---------- logout ----------
   const logout = useCallback(async (): Promise<void> => {
     try {
-      const tokens = getStoredTokens();
-      if (tokens) {
-        await fetch(getApiUrl(ENDPOINTS.AUTH.LOGOUT), {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${tokens.accessToken}`,
-          },
-        });
-      }
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
+      await fetch(getApiUrl(ENDPOINTS.AUTH.LOGOUT), {
+        method: "POST",
+        headers,
+        credentials: "include",
+      });
     } catch {
+      /* local cleanup */
     } finally {
-      clearTokens();
+      clearUserData();
       setUser(null);
       setError(null);
     }
@@ -505,9 +480,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const sendOtp = useCallback(
     async (credentials: SendOtpCredentials): Promise<void> => {
       setError(null);
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const response = await fetch(getApiUrl(ENDPOINTS.AUTH.SEND_OTP), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           phoneNumber: credentials.phoneNumber.trim(),
           role: credentials.role ?? DEFAULT_ROLE,
@@ -527,16 +509,26 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const verifyOtp = useCallback(
     async (credentials: VerifyOtpCredentials): Promise<boolean> => {
       setError(null);
+
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const response = await fetch(getApiUrl(ENDPOINTS.AUTH.VERIFY_OTP), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           phoneNumber: credentials.phoneNumber.trim(),
           code: credentials.code,
           role: credentials.role ?? DEFAULT_ROLE,
         }),
       });
+
       const responseData = await response.json().catch(() => null);
+
       if (!response.ok) {
         const message = extractErrorMessage(
           responseData,
@@ -545,35 +537,41 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setError(message);
         throw new Error(message);
       }
+
       if (responseData) {
-        const tokens = extractTokens(responseData);
-        if (tokens) {
-          storeTokens(tokens);
-          const newUser = buildFleetSupervisor(
-            responseData,
-            credentials.phoneNumber,
-          );
+        const newUser = buildFleetSupervisor(
+          responseData,
+          credentials.phoneNumber,
+        );
+        if (newUser.id) {
           storeUser(newUser);
           setUser(newUser);
           void refreshProfile();
           return true;
         }
       }
-      return true;
+      return false;
     },
     [refreshProfile],
   );
 
-  // ---------- registerSupervisor ----------
+  // ---------- register ----------
   const register = useCallback(
     async (
       credentials: RegisterSupervisorCredentials,
     ): Promise<OnboardingSubmissionResult> => {
       setError(null);
 
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const response = await fetch(getApiUrl(ENDPOINTS.AUTH.REGISTER), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           fullName: credentials.fullName.trim(),
           phoneNumber: credentials.phoneNumber.trim(),
@@ -608,26 +606,34 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     [],
   );
 
-  // ---------- changePassword ----------
+  // ---------- change password ----------
   const changePassword = useCallback(
     async (newPassword: string): Promise<void> => {
       setError(null);
-      const token = getStoredTokens()?.accessToken;
-      if (!token) throw new Error("Unauthorized");
+
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (csrf) headers["X-CSRF-Token"] = csrf;
+
       const response = await fetch(getApiUrl(ENDPOINTS.AUTH.CHANGE_PASSWORD), {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ newPassword }), // AuthDtos.ChangePasswordDto
+        headers,
+        credentials: "include",
+        body: JSON.stringify({ newPassword }),
       });
+
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
         const message = extractErrorMessage(errorData, "فشل تغيير كلمة المرور");
         setError(message);
         throw new Error(message);
       }
+
+      // Server has revoked the refresh tokens
+      clearUserData();
+      setUser(null);
     },
     [],
   );

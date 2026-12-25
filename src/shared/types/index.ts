@@ -1,5 +1,5 @@
 // ============================================================
-// Fleet Supervisor Types
+// Tamam Fleet Dashboard — Types
 // ============================================================
 
 // ---------- Envelope + pagination ----------
@@ -31,7 +31,7 @@ export type UserRole =
   | "Supervisor";
 
 // ============================================================
-// Auth
+// Auth & Onboarding
 // ============================================================
 
 export interface LoginDto {
@@ -93,7 +93,7 @@ export interface OnboardingSubmissionResultDto {
 }
 
 // ============================================================
-// Supervisor profile
+// Supervisor Profile
 // ============================================================
 
 export interface SupervisorProfileDto {
@@ -112,7 +112,7 @@ export interface SupervisorProfileDto {
 }
 
 // ============================================================
-// Areas
+// Areas & Dashboard
 // ============================================================
 
 export interface AreaSummaryDto {
@@ -123,10 +123,6 @@ export interface AreaSummaryDto {
   activeOrders: number;
 }
 
-// ============================================================
-// Dashboard
-// ============================================================
-
 export interface SupervisorDashboardDto {
   totalDrivers: number;
   onlineDrivers: number;
@@ -135,6 +131,10 @@ export interface SupervisorDashboardDto {
   completedToday: number;
   areas: AreaSummaryDto[] | null;
 }
+
+// ============================================================
+// Driver Supervision
+// ============================================================
 
 export interface DriverSupervisionDto {
   driverId: string;
@@ -162,8 +162,6 @@ export interface DriverSupervisionDto {
   cityEn: string | null;
 }
 
-// ---------- Driver query params ----------
-
 export interface SupervisorDriverFilterDto {
   IsOnline?: boolean;
   IsAvailable?: boolean;
@@ -172,8 +170,6 @@ export interface SupervisorDriverFilterDto {
   PageIndex?: number;
   PageSize?: number;
 }
-
-// ---------- Driver create / update ----------
 
 export interface SupervisorCreateDriverDto {
   fullName: string;
@@ -198,8 +194,6 @@ export interface SupervisorUpdateDriverDto {
   cityId?: string | null;
 }
 
-// ---------- Derived driver "live" status ----------
-
 export type DriverLiveStatus = "on_trip" | "available" | "offline";
 
 export function deriveDriverStatus(d: DriverSupervisionDto): DriverLiveStatus {
@@ -212,29 +206,16 @@ export function deriveDriverStatus(d: DriverSupervisionDto): DriverLiveStatus {
 // Orders
 // ============================================================
 
-export interface SupervisorOrderDto {
-  orderId: string;
-  orderNumber: string | null;
-  status: string | null;
-  storeName: string | null;
-  customerName: string | null;
-  deliveryAddress: string | null;
-  totalAmount: number;
-  driverId: string | null;
-  driverName: string | null;
-  areaId: string | null;
-  supervisorId: string | null;
-  createdAt: string;
-}
-
 export const SUPERVISOR_ORDER_STATUS = {
   Assigned: "Assigned",
   Accepted: "Accepted",
   ArrivedAtStore: "ArrivedAtStore",
   ReadyForPickup: "ReadyForPickup",
+  AssignedToTrip: "AssignedToTrip",
   PickedUp: "PickedUp",
   InTransit: "InTransit",
   Delivered: "Delivered",
+  DeliveryFailed: "DeliveryFailed",
   Cancelled: "Cancelled",
   Failed: "Failed",
 } as const;
@@ -242,8 +223,69 @@ export const SUPERVISOR_ORDER_STATUS = {
 export type SupervisorOrderStatus =
   (typeof SUPERVISOR_ORDER_STATUS)[keyof typeof SUPERVISOR_ORDER_STATUS];
 
+export interface SupervisorOrderHandlingProfileDto {
+  temperatureClass: string;
+  preparationType?: string | null;
+  maximumHoldingDurationMinutes: number;
+  maximumTransitDurationMinutes: number;
+  requiredStorage?: string | null;
+  handlingInstructions?: string | null;
+  compatibilityGroup?: string | null;
+}
+
+export interface SupervisorOrderItemDto {
+  id: string;
+  productId: string;
+  productName: string;
+  productNameAr?: string | null;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  specialInstructions?: string | null;
+  options?: string[] | null;
+  handlingProfile?: SupervisorOrderHandlingProfileDto | null;
+}
+
+export interface SupervisorOrderDto {
+  storeOrderId: string;
+  customerOrderId: string;
+  deliveryTripId?: string | null;
+  orderNumber: string | null;
+  deliveryMode?: string | null;
+  status: string | null;
+
+  storeName: string | null;
+  storeNameAr?: string | null;
+  storePhone?: string | null;
+  storeAddress?: string | null;
+  storeLatitude?: number | null;
+  storeLongitude?: number | null;
+
+  customerName: string | null;
+  customerPhone?: string | null;
+  deliveryAddress: string | null;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
+
+  subtotal?: number;
+  deliveryFee?: number;
+  discount?: number;
+  totalAmount: number;
+  specialInstructions?: string | null;
+
+  driverId: string | null;
+  driverName: string | null;
+  areaId: string | null;
+  supervisorId: string | null;
+  readyForPickupAt?: string | null;
+  createdAt: string;
+
+  items?: SupervisorOrderItemDto[];
+}
+
 export interface AssignOrderDto {
-  orderId: string;
+  storeOrderId: string;
+  deliveryTripId?: string | null;
   driverId: string;
   notes: string | null;
 }
@@ -286,8 +328,12 @@ export interface WalletTransactionDto {
   amount: number;
   balanceAfter: number;
   description: string | null;
-  orderId: string | null;
+  orderId?: string | null;
+  customerOrderId?: string | null;
+  storeOrderId?: string | null;
+  deliveryTripId?: string | null;
   orderNumber: string | null;
+  tripNumber?: string | null;
   referenceNumber: string | null;
   createdAt: string;
 }
@@ -310,6 +356,9 @@ export interface RequestWithdrawalDto {
 export interface WalletTransactionListQuery {
   Type?: string;
   OrderId?: string;
+  CustomerOrderId?: string;
+  StoreOrderId?: string;
+  DeliveryTripId?: string;
   From?: string;
   To?: string;
   PageIndex?: number;
@@ -440,6 +489,15 @@ export interface ConversationListItemDto {
   createdAt: string;
 }
 
+export interface ConversationCreatedDto {
+  id: string;
+  participantId: string;
+  participantType?: string;
+  status?: string;
+  createdAt: string;
+  firstMessage?: MessageDto;
+}
+
 export interface MessageDto {
   id: string;
   conversationId: string;
@@ -467,9 +525,66 @@ export interface CreateConversationDto {
   firstMessage?: string;
 }
 
+export interface CloseConversationDto {
+  reason?: string;
+}
+
+export interface ChatUnreadCountDto {
+  totalUnread: number;
+  conversationsWithUnread: number;
+  byConversation?: Record<string, number>;
+}
+
+export interface AttachmentUploadResultDto {
+  url: string;
+  fileName: string;
+  sizeInBytes: number;
+  contentType: string;
+  messageType?: MessageType | string;
+}
+
 // ============================================================
-// Files
+// Media / Files
 // ============================================================
+
+export type MediaPurpose =
+  | "StoreLogo"
+  | "StoreCover"
+  | "StoreMenuCover"
+  | "Category"
+  | "Product"
+  | "Banner"
+  | "CustomerAvatar"
+  | "DriverAvatar"
+  | "ReviewPhoto"
+  | "ChatAttachment"
+  | "PaymentProof"
+  | "DriverDocument"
+  | "StoreDocument"
+  | "ComplaintEvidence"
+  | "General";
+
+export interface MediaUploadResultDto {
+  id: string;
+  url?: string | null;
+  thumbnailUrl?: string | null;
+  fileName?: string | null;
+  originalFileName?: string | null;
+  mimeType?: string | null;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  isPrivate: boolean;
+  purpose?: MediaPurpose | string | null;
+  createdAtUtc: string;
+}
+
+export interface MediaBulkResultDto {
+  files?: MediaUploadResultDto[] | null;
+  errors?: string[] | null;
+  successCount: number;
+  failureCount: number;
+}
 
 export interface FileUploadResultDto {
   url: string | null;

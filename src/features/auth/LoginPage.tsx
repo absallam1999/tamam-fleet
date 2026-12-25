@@ -38,7 +38,7 @@ const t = {
     en: "Enter your credentials to access your supervisor dashboard",
   },
   phoneNumber: { ar: "رقم الهاتف", en: "Phone Number" },
-  phoneNumberPlaceholder: { ar: "0123456789", en: "0123456789" },
+  phoneNumberPlaceholder: { ar: "01xxxxxxxx", en: "01xxxxxxxx" },
   password: { ar: "كلمة المرور", en: "Password" },
   passwordPlaceholder: { ar: "••••••••", en: "••••••••" },
   rememberMe: { ar: "تذكرني", en: "Remember me" },

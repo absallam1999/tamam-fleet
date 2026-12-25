@@ -1,5 +1,9 @@
 import { getApiUrl, ENDPOINTS } from "@/config/api";
 
+// ═════════════════════════════════════════════════════════════════════
+// Envelope
+// ═════════════════════════════════════════════════════════════════════
+
 interface ServerEnvelope<T> {
   success: boolean;
   message?: string | null;
@@ -7,9 +11,6 @@ interface ServerEnvelope<T> {
   errors?: string[];
 }
 
-// ═════════════════════════════════════════════════════════════════════
-// What this client returns
-// ═════════════════════════════════════════════════════════════════════
 export interface ApiResponse<T> {
   data: T;
   status: number;
@@ -19,6 +20,7 @@ export interface ApiResponse<T> {
 // ═════════════════════════════════════════════════════════════════════
 // Typed error
 // ═════════════════════════════════════════════════════════════════════
+
 export class ApiError extends Error {
   readonly status: number;
   readonly errors: string[];
@@ -34,6 +36,7 @@ export class ApiError extends Error {
 // ═════════════════════════════════════════════════════════════════════
 // Query params
 // ═════════════════════════════════════════════════════════════════════
+
 export type QueryParams = Record<
   string,
   string | number | boolean | null | undefined
@@ -45,127 +48,101 @@ interface RequestOptions extends RequestInit {
 }
 
 // ═════════════════════════════════════════════════════════════════════
-// Token storage
+// Storage
 // ═════════════════════════════════════════════════════════════════════
-const ACCESS_TOKEN_KEY = "fleet-supervisor-access-token";
-const REFRESH_TOKEN_KEY = "fleet-supervisor-refresh-token";
+
 const USER_DATA_KEY = "fleet-supervisor-user-data";
-const LANGUAGE_KEY = "fleet-supervisor-language";
 
-const LEGACY_ACCESS_KEYS = ["fleet-access-token", "token"] as const;
-const LEGACY_REFRESH_KEYS = ["fleet-refresh-token"] as const;
+const LEGACY_TOKEN_KEYS = [
+  "fleet-supervisor-access-token",
+  "fleet-supervisor-refresh-token",
+  "fleet-access-token",
+  "fleet-refresh-token",
+  "token",
+] as const;
 
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (value: string) => void;
-  reject: (reason?: unknown) => void;
-}> = [];
-
-function processQueue(error: unknown, token: string | null = null) {
-  failedQueue.forEach((promise) => {
-    if (error) promise.reject(error);
-    else promise.resolve(token!);
-  });
-  failedQueue = [];
-}
-
-function getStoredAccessToken(): string | null {
-  try {
-    const primary = localStorage.getItem(ACCESS_TOKEN_KEY);
-    if (primary) return primary;
-
-    for (const key of LEGACY_ACCESS_KEYS) {
-      const value = localStorage.getItem(key);
-      if (value) return value;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function getStoredRefreshToken(): string | null {
-  try {
-    const primary = localStorage.getItem(REFRESH_TOKEN_KEY);
-    if (primary) return primary;
-
-    for (const key of LEGACY_REFRESH_KEYS) {
-      const value = localStorage.getItem(key);
-      if (value) return value;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Exported so auth screens can persist tokens after login/OTP/refresh.
- * Writes to the primary (non-legacy) keys.
- */
-export function setTokens(access: string, refresh?: string | null): void {
-  try {
-    localStorage.setItem(ACCESS_TOKEN_KEY, access);
-    if (refresh) localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
-  } catch {
-    // Storage full / disabled — auth will fail on next request
-  }
+// One-time cleanup
+try {
+  LEGACY_TOKEN_KEYS.forEach((k) => localStorage.removeItem(k));
+} catch {
+  /* storage disabled */
 }
 
 function clearAllAuth() {
   try {
-    localStorage.removeItem(ACCESS_TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
     localStorage.removeItem(USER_DATA_KEY);
-    localStorage.removeItem(LANGUAGE_KEY);
-    for (const key of LEGACY_ACCESS_KEYS) localStorage.removeItem(key);
-    for (const key of LEGACY_REFRESH_KEYS) localStorage.removeItem(key);
+    LEGACY_TOKEN_KEYS.forEach((k) => localStorage.removeItem(k));
   } catch {
-    // ignore
+    /* ignore */
   }
 }
 
 // ═════════════════════════════════════════════════════════════════════
-// Refresh
+// CSRF
 // ═════════════════════════════════════════════════════════════════════
-async function refreshAccessToken(): Promise<string> {
-  const accessToken = getStoredAccessToken();
-  const refreshToken = getStoredRefreshToken();
 
-  if (!accessToken || !refreshToken) {
-    throw new ApiError("No refresh token available", 401);
+function getCsrfToken(): string | null {
+  try {
+    const match = document.cookie.match(/(?:^|;\s*)tamam_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
   }
+}
 
-  const response = await fetch(getApiUrl(ENDPOINTS.AUTH.REFRESH_TOKEN), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+// ═════════════════════════════════════════════════════════════════════
+// Token refresh
+// ═════════════════════════════════════════════════════════════════════
+
+async function refreshAccessToken(): Promise<boolean | null> {
+  try {
+    const csrf = getCsrfToken();
+    const headers: Record<string, string> = {
       Accept: "application/json",
-    },
-    body: JSON.stringify({ token: accessToken, refreshToken }),
+    };
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+
+    const response = await fetch(getApiUrl(ENDPOINTS.AUTH.REFRESH_TOKEN), {
+      method: "POST",
+      headers,
+      credentials: "include",
+    });
+
+    if (
+      response.status === 401 ||
+      response.status === 403 ||
+      response.status === 400
+    ) {
+      return false;
+    }
+    if (!response.ok) return null;
+    return true;
+  } catch {
+    // network error
+    return null;
+  }
+}
+
+let isRefreshing = false;
+let failedQueue: Array<{
+  resolve: () => void;
+  reject: (reason?: unknown) => void;
+}> = [];
+
+function processQueue(error: unknown) {
+  failedQueue.forEach((p) => {
+    if (error) p.reject(error);
+    else p.resolve();
   });
-
-  if (!response.ok) {
-    throw new ApiError("Token refresh failed", response.status);
-  }
-
-  const body = await response.json();
-
-  const payload = body?.data ?? body;
-  const newToken: string | undefined = payload?.token;
-  const newRefreshToken: string | undefined = payload?.refreshToken;
-
-  if (!newToken) {
-    throw new ApiError("No token in refresh response", 500);
-  }
-
-  setTokens(newToken, newRefreshToken ?? null);
-  return newToken;
+  failedQueue = [];
 }
 
 // ═════════════════════════════════════════════════════════════════════
 // Client
 // ═════════════════════════════════════════════════════════════════════
+
 class ApiClient {
   private async request<T>(
     endpoint: string,
@@ -175,7 +152,6 @@ class ApiClient {
 
     // ── Build URL with query string ─────────────────────────────
     let url = getApiUrl(endpoint);
-
     if (params) {
       const usp = new URLSearchParams();
       for (const [key, value] of Object.entries(params)) {
@@ -186,8 +162,9 @@ class ApiClient {
       if (qs) url += (url.includes("?") ? "&" : "?") + qs;
     }
 
-    // ── Headers ────────────
+    // ── Headers ─────────────────────────────────────────────────
     const isFormData = fetchOptions.body instanceof FormData;
+    const methodUpper = (fetchOptions.method || "GET").toUpperCase();
 
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -199,10 +176,10 @@ class ApiClient {
       headers["Content-Type"] = "application/json";
     }
 
-    const token = getStoredAccessToken();
-
-    if (token && !skipAuth) {
-      headers["Authorization"] = `Bearer ${token}`;
+    // CSRF double-submit
+    if (!SAFE_METHODS.has(methodUpper) && !headers["X-CSRF-Token"]) {
+      const csrf = getCsrfToken();
+      if (csrf) headers["X-CSRF-Token"] = csrf;
     }
 
     const config: RequestInit = {
@@ -211,7 +188,7 @@ class ApiClient {
       credentials: "include",
     };
 
-    // ── Execute ────────────────────────────────────────────────
+    // ── Execute ─────────────────────────────────────────────────
     let response: Response;
     try {
       response = await fetch(url, config);
@@ -222,6 +199,7 @@ class ApiClient {
       throw error;
     }
 
+    // ── 401: refresh + retry once ───────────────────────────────
     if (response.status === 401 && !skipAuth) {
       if (endpoint === ENDPOINTS.AUTH.REFRESH_TOKEN) {
         clearAllAuth();
@@ -229,13 +207,15 @@ class ApiClient {
         throw new ApiError("Session expired. Please log in again.", 401);
       }
 
+      // Another request is already refreshing
       if (isRefreshing) {
         try {
-          const newToken = await new Promise<string>((resolve, reject) => {
+          await new Promise<void>((resolve, reject) => {
             failedQueue.push({ resolve, reject });
           });
-
-          headers["Authorization"] = `Bearer ${newToken}`;
+          // Cookies rotated by the refresh → re-read CSRF header
+          const freshCsrf = getCsrfToken();
+          if (freshCsrf) headers["X-CSRF-Token"] = freshCsrf;
           const retry = await fetch(url, { ...config, headers });
           return this.handleResponse<T>(retry);
         } catch {
@@ -247,17 +227,25 @@ class ApiClient {
 
       isRefreshing = true;
       try {
-        const newToken = await refreshAccessToken();
-        processQueue(null, newToken);
+        const refreshed = await refreshAccessToken();
 
-        headers["Authorization"] = `Bearer ${newToken}`;
-        const retry = await fetch(url, { ...config, headers });
-        return this.handleResponse<T>(retry);
-      } catch (refreshError) {
-        processQueue(refreshError, null);
-        clearAllAuth();
-        this.redirectToLogin();
-        throw new ApiError("Session expired. Please log in again.", 401);
+        if (refreshed === true) {
+          processQueue(null);
+          const freshCsrf = getCsrfToken();
+          if (freshCsrf) headers["X-CSRF-Token"] = freshCsrf;
+          const retry = await fetch(url, { ...config, headers });
+          return this.handleResponse<T>(retry);
+        }
+
+        if (refreshed === false) {
+          processQueue(new Error("refresh failed"));
+          clearAllAuth();
+          this.redirectToLogin();
+          throw new ApiError("Session expired. Please log in again.", 401);
+        }
+
+        processQueue(new Error("network error"));
+        throw new ApiError("Network error during token refresh", 0);
       } finally {
         isRefreshing = false;
       }
@@ -272,8 +260,8 @@ class ApiClient {
   private async handleResponse<T>(
     response: Response,
   ): Promise<ApiResponse<T>> {
-    if (response.status === 204) {
-      return { data: null as T, status: 204 };
+    if (response.status === 204 || response.status === 205) {
+      return { data: null as T, status: response.status };
     }
 
     const text = await response.text();
@@ -287,7 +275,7 @@ class ApiClient {
       }
     }
 
-    // ── Error path ────────────────────────────────────────────────
+    // ── Error path ──────────────────────────────────────────────
     if (!response.ok) {
       const envelope =
         parsed && typeof parsed === "object"
@@ -306,7 +294,7 @@ class ApiClient {
       throw new ApiError(message, response.status, errors);
     }
 
-    // ── Success path ─────────────────
+    // ── Success path — unwrap envelope ──────────────────────────
     if (
       parsed &&
       typeof parsed === "object" &&
@@ -314,6 +302,13 @@ class ApiClient {
       "data" in parsed
     ) {
       const envelope = parsed as ServerEnvelope<T>;
+      if (envelope.success === false) {
+        throw new ApiError(
+          envelope.message || "Request failed",
+          response.status,
+          envelope.errors ?? [],
+        );
+      }
       return {
         data: envelope.data,
         status: response.status,
@@ -332,7 +327,7 @@ class ApiClient {
   }
 
   // ═════════════════════════════════════════════════════════════════
-  // Body serialization — FormData/Blob/string pass through untouched
+  // Body serialization
   // ═════════════════════════════════════════════════════════════════
   private buildBody(body: unknown): BodyInit | undefined {
     if (body === undefined) return undefined;

@@ -1,4 +1,9 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  keepPreviousData,
+} from "@tanstack/react-query";
 import { apiClient } from "@/lib/api-client";
 import { ENDPOINTS } from "@/config/api";
 import type {
@@ -41,6 +46,7 @@ export interface TicketListFilters {
   pageIndex?: number;
   pageSize?: number;
   status?: string;
+  onlyUnread?: boolean;
   search?: string;
   orderId?: string;
   sortBy?: string;
@@ -120,12 +126,15 @@ export const useSupportTickets = (filters: TicketListFilters = {}) =>
   useQuery<ConversationListItemDto[]>({
     queryKey: SUPPORT_KEYS.tickets(filters),
     queryFn: async () => {
-      const params: Record<string, string | number> = {
+      const params: Record<string, string | number | boolean> = {
         PageIndex: filters.pageIndex ?? 1,
         PageSize: filters.pageSize ?? 100,
       };
       if (filters.status) params.Status = filters.status;
-      if (filters.search) params.Search = filters.search;
+      if (filters.onlyUnread !== undefined) {
+        params.OnlyUnread = filters.onlyUnread;
+      }
+      if (filters.search?.trim()) params.Search = filters.search.trim();
       if (filters.orderId) params.OrderId = filters.orderId;
       if (filters.sortBy) params.SortBy = filters.sortBy;
 
@@ -135,7 +144,9 @@ export const useSupportTickets = (filters: TicketListFilters = {}) =>
       );
       return res.data?.items ?? [];
     },
-    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
+    refetchInterval: 15_000,
     refetchOnMount: true,
     retry: 2,
   });

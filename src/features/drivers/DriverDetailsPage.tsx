@@ -178,8 +178,9 @@ export const DriverDetailsPage: React.FC = () => {
     statusConfig[driver.status as keyof typeof statusConfig] ||
     statusConfig.off_duty;
 
-  // City label — prefer English for consistency, fallback to Arabic
-  const cityLabel = driver.cityEn ?? driver.cityAr ?? null;
+  const cityLabel = isAr
+  ? driver.cityAr || driver.cityEn || null
+  : driver.cityEn || driver.cityAr || null;
 
   return (
     <div className="space-y-6 animate-fade-in pb-8">

@@ -21,17 +21,28 @@ export const ACTIVE_ORDERS_KEY = "fleet-supervisor-active-orders";
 export const AVAILABLE_DRIVERS_KEY = "fleet-supervisor-available-drivers";
 
 // ============================================
-// Status helpers 
+// Helpers
 // ============================================
 
 const TERMINAL_STATUSES = new Set<string>([
   "Delivered",
   "Cancelled",
   "Failed",
+  "DeliveryFailed",
+  "Rejected",
+  "AcceptanceTimeout",
 ]);
 
 const isTerminalStatus = (status: string | null | undefined): boolean =>
   !!status && TERMINAL_STATUSES.has(status);
+
+function extractItems<T>(
+  raw: PagedResult<T> | T[] | null | undefined,
+): T[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  return raw.items ?? [];
+}
 
 // ============================================
 // Hook
@@ -58,7 +69,7 @@ export function useFleetOrders() {
   const [reassignDriverId, setReassignDriverId] = useState<string>("");
   const [reassignNotes, setReassignNotes] = useState("");
 
-  // ── PENDING ──
+  // ── PENDING (UNASSIGNED) ──
   const {
     data: pendingOrdersData,
     isLoading: pendingLoading,
@@ -68,11 +79,13 @@ export function useFleetOrders() {
   } = useQuery<SupervisorOrderDto[]>({
     queryKey: [PENDING_ORDERS_KEY],
     queryFn: async () => {
-      const response = await apiClient.get<PagedResult<SupervisorOrderDto>>(
-        ENDPOINTS.SUPERVISOR.ORDERS_UNASSIGNED,
-        { PageIndex: 1, PageSize: 100 },
-      );
-      return response.data?.items ?? [];
+      const response = await apiClient.get<
+        PagedResult<SupervisorOrderDto> | SupervisorOrderDto[]
+      >(ENDPOINTS.SUPERVISOR.ORDERS_UNASSIGNED, {
+        PageIndex: 1,
+        PageSize: 100,
+      });
+      return extractItems(response.data);
     },
     staleTime: 15_000,
     refetchInterval: 30_000,
@@ -88,11 +101,10 @@ export function useFleetOrders() {
   } = useQuery<SupervisorOrderDto[]>({
     queryKey: [ACTIVE_ORDERS_KEY],
     queryFn: async () => {
-      const response = await apiClient.get<PagedResult<SupervisorOrderDto>>(
-        ENDPOINTS.SUPERVISOR.ORDERS,
-        { PageIndex: 1, PageSize: 200 },
-      );
-      return response.data?.items ?? [];
+      const response = await apiClient.get<
+        PagedResult<SupervisorOrderDto> | SupervisorOrderDto[]
+      >(ENDPOINTS.SUPERVISOR.ORDERS, { PageIndex: 1, PageSize: 200 });
+      return extractItems(response.data);
     },
     staleTime: 15_000,
     refetchInterval: 30_000,
@@ -108,22 +120,29 @@ export function useFleetOrders() {
   );
 
   // ── AVAILABLE DRIVERS ──
-  const {
-    data: availableDriversData,
-    isLoading: driversLoading,
-  } = useQuery<DriverSupervisionDto[]>({
+  const { data: availableDriversData, isLoading: driversLoading } = useQuery<
+    DriverSupervisionDto[]
+  >({
     queryKey: [AVAILABLE_DRIVERS_KEY],
     queryFn: async () => {
-      const response = await apiClient.get<DriverSupervisionDto[]>(
-        ENDPOINTS.SUPERVISOR.DRIVERS_AVAILABLE,
-      );
-      return response.data ?? [];
+      const response = await apiClient.get<
+        DriverSupervisionDto[] | PagedResult<DriverSupervisionDto>
+      >(ENDPOINTS.SUPERVISOR.DRIVERS_AVAILABLE);
+      return extractItems(response.data);
     },
     staleTime: 30_000,
   });
 
   const pendingOrders = pendingOrdersData ?? [];
+  const allOrders = allOrdersData ?? [];
   const availableDrivers = availableDriversData ?? [];
+
+  const invalidateOrderRelatedQueries = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: [PENDING_ORDERS_KEY] });
+    queryClient.invalidateQueries({ queryKey: [ACTIVE_ORDERS_KEY] });
+    queryClient.invalidateQueries({ queryKey: [AVAILABLE_DRIVERS_KEY] });
+    queryClient.invalidateQueries({ queryKey: ["navbar-drivers-full-list"] });
+  }, [queryClient]);
 
   // ============================================
   // Mutations
@@ -134,9 +153,7 @@ export function useFleetOrders() {
       await apiClient.post<void>(ENDPOINTS.SUPERVISOR.ASSIGN_ORDER, dto);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [PENDING_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [ACTIVE_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [AVAILABLE_DRIVERS_KEY] });
+      invalidateOrderRelatedQueries();
       toast.success(
         isAr ? "تم تعيين الطلب بنجاح" : "Order assigned successfully",
       );
@@ -163,9 +180,7 @@ export function useFleetOrders() {
       );
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [PENDING_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [ACTIVE_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [AVAILABLE_DRIVERS_KEY] });
+      invalidateOrderRelatedQueries();
       toast.success(
         isAr
           ? "تم إعادة تعيين الطلب بنجاح"
@@ -190,9 +205,7 @@ export function useFleetOrders() {
       );
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: [PENDING_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [ACTIVE_ORDERS_KEY] });
-      queryClient.invalidateQueries({ queryKey: [AVAILABLE_DRIVERS_KEY] });
+      invalidateOrderRelatedQueries();
       toast.success(
         isAr
           ? "تم إلغاء تعيين الطلب بنجاح"
@@ -223,14 +236,26 @@ export function useFleetOrders() {
     setAssignNotes("");
   }, []);
 
-  const handleConfirmAssign = useCallback(() => {
+const handleConfirmAssign = useCallback(() => {
     if (!assignTarget || !selectedDriverId) return;
     assignOrder.mutate({
-      orderId: assignTarget.orderId,
+      storeOrderId: assignTarget.storeOrderId,
+      deliveryTripId: assignTarget.deliveryTripId ?? null,
       driverId: selectedDriverId,
       notes: assignNotes.trim() || null,
     });
   }, [assignTarget, selectedDriverId, assignNotes, assignOrder]);
+
+  const handleConfirmReassign = useCallback(() => {
+    if (!reassignTarget || !reassignDriverId) return;
+    reassignOrder.mutate({
+      orderId: reassignTarget.deliveryTripId ?? reassignTarget.storeOrderId,
+      dto: {
+        driverId: reassignDriverId,
+        notes: reassignNotes.trim() || null,
+      },
+    });
+  }, [reassignTarget, reassignDriverId, reassignNotes, reassignOrder]);
 
   const handleOpenReassign = useCallback((order: SupervisorOrderDto) => {
     setReassignTarget(order);
@@ -243,17 +268,6 @@ export function useFleetOrders() {
     setReassignDriverId("");
     setReassignNotes("");
   }, []);
-
-  const handleConfirmReassign = useCallback(() => {
-    if (!reassignTarget || !reassignDriverId) return;
-    reassignOrder.mutate({
-      orderId: reassignTarget.orderId,
-      dto: {
-        driverId: reassignDriverId,
-        notes: reassignNotes.trim() || null,
-      },
-    });
-  }, [reassignTarget, reassignDriverId, reassignNotes, reassignOrder]);
 
   const handleUnassign = useCallback(
     (orderId: string) => {
@@ -274,6 +288,7 @@ export function useFleetOrders() {
     // Lists
     pendingOrders,
     activeOrders,
+    allOrders,
     availableDrivers,
 
     // Loading / error

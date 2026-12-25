@@ -33,6 +33,7 @@ import {
 } from "@/shared/hooks/useFleetNotifications";
 import { useFleetOrders } from "@/shared/hooks/useFleetOrders";
 import { useDriverRequests } from "@/shared/hooks/useFleetRequests";
+import { useSupportTickets } from "@/shared/hooks/useFleetSupport";
 
 /**
  * FleetLayout — Dashboard Layout
@@ -132,7 +133,6 @@ const mainNavItems: NavItem[] = [
       </Icon>
     ),
   },
-
   {
     to: "/dashboard/requests",
     labelAr: "طلبات الانضمام",
@@ -261,29 +261,57 @@ const Sidebar: React.FC<SidebarProps> = ({
   const { pendingRequests } = useDriverRequests();
   const pendingRequestsCount = pendingRequests.length;
 
-  // Dynamic badges
-  const mainNavItemsWithBadge = mainNavItems.map((item) => {
-    if (item.to === "/dashboard/requests") {
-      return {
-        ...item,
-        badge: pendingRequestsCount > 0 ? pendingRequestsCount : undefined,
-      };
-    }
-    if (item.to === "/dashboard/orders") {
-      return {
-        ...item,
-        badge: ordersCount > 0 ? ordersCount : undefined,
-      };
-    }
-    return item;
-  });
+  const { data: supportTickets = [] } = useSupportTickets();
+  const unreadSupportCount = useMemo(
+    () => supportTickets.reduce((sum, tk) => sum + (tk.unreadCount ?? 0), 0),
+    [supportTickets],
+  );
 
-  const bottomNavItemsWithBadge = bottomNavItems.map((item) => {
-    if (item.to === "/dashboard/notifications") {
-      return { ...item, badge: unreadCount > 0 ? unreadCount : undefined };
-    }
-    return item;
-  });
+  // Dynamic badges
+  const mainNavItemsWithBadge = useMemo(
+    () =>
+      mainNavItems.map((item) => {
+        if (item.to === "/dashboard/requests") {
+          return {
+            ...item,
+            badge: pendingRequestsCount > 0 ? pendingRequestsCount : undefined,
+          };
+        }
+        if (item.to === "/dashboard/orders") {
+          return {
+            ...item,
+            badge: ordersCount > 0 ? ordersCount : undefined,
+          };
+        }
+        if (item.to === "/dashboard/support") {
+          return {
+            ...item,
+            badge: unreadSupportCount > 0 ? unreadSupportCount : undefined,
+          };
+        }
+        return item;
+      }),
+    [pendingRequestsCount, ordersCount, unreadSupportCount],
+  );
+
+  const bottomNavItemsWithBadge = useMemo(
+    () =>
+      bottomNavItems.map((item) => {
+        if (item.to === "/dashboard/notifications") {
+          return { ...item, badge: unreadCount > 0 ? unreadCount : undefined };
+        }
+        return item;
+      }),
+    [unreadCount],
+  );
+
+  const getIndicatorColor = (to: string): string => {
+    if (to === "/dashboard/orders") return "bg-warning-500";
+    if (to === "/dashboard/requests") return "bg-emerald-500";
+    if (to === "/dashboard/support") return "bg-primary-500";
+    if (to === "/dashboard/notifications") return "bg-error-500";
+    return "bg-primary-500";
+  };
 
   const supervisorName = user?.fullName || (isAr ? "المشرف" : "Supervisor");
   const supervisorInitial = supervisorName?.charAt(0) || "م";
@@ -462,43 +490,141 @@ const Sidebar: React.FC<SidebarProps> = ({
           >
             {isAr ? "الرئيسية" : "Main"}
           </p>
-          {mainNavItemsWithBadge.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) => {
-                let isActiveRoute = isActive;
-                if (item.to === "/dashboard/drivers") {
-                  const currentPath = window.location.pathname;
-                  isActiveRoute =
-                    currentPath === "/dashboard/drivers" ||
-                    currentPath === "/dashboard/drivers/";
+          {mainNavItemsWithBadge.map((item) => {
+            const hasBadge = item.badge !== undefined && item.badge > 0;
+            const indicatorColor = getIndicatorColor(item.to);
+
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) => {
+                  let isActiveRoute = isActive;
+                  if (item.to === "/dashboard/drivers") {
+                    const currentPath = window.location.pathname;
+                    isActiveRoute =
+                      currentPath === "/dashboard/drivers" ||
+                      currentPath === "/dashboard/drivers/";
+                  }
+                  return cn(
+                    "flex items-center rounded-xl text-sm font-medium transition-all duration-200 group relative",
+                    !(collapsed && !mobileOpen) && "gap-3 px-3 py-2.5 w-full",
+                    collapsed &&
+                      !mobileOpen &&
+                      "lg:w-12 lg:h-12 lg:p-0 lg:justify-center lg:mx-auto",
+                    isActiveRoute
+                      ? "bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 shadow-sm"
+                      : "text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-800/50 hover:text-surface-900 dark:hover:text-surface-200",
+                  );
+                }}
+                title={collapsed && !mobileOpen ? getLabel(item) : undefined}
+              >
+                {({ isActive }) => {
+                  let isActiveRoute = isActive;
+                  if (item.to === "/dashboard/drivers") {
+                    const currentPath = window.location.pathname;
+                    isActiveRoute =
+                      currentPath === "/dashboard/drivers" ||
+                      currentPath === "/dashboard/drivers/";
+                  }
+                  return (
+                    <>
+                      {isActiveRoute && (
+                        <span
+                          className={cn(
+                            "absolute top-1/2 -translate-y-1/2 w-1 h-6 rounded-full bg-primary-600 dark:bg-primary-400 animate-scale-in",
+                            isAr
+                              ? "right-0 rounded-l-full"
+                              : "left-0 rounded-r-full",
+                            collapsed &&
+                              !mobileOpen &&
+                              (isAr ? "lg:-right-3" : "lg:-left-3"),
+                          )}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        className="absolute inset-0 rounded-xl bg-primary-500/0 group-hover:bg-primary-500/5 dark:group-hover:bg-primary-400/5 transition-colors duration-300"
+                        aria-hidden="true"
+                      />
+                      <span className="relative z-10 flex-shrink-0">
+                        {item.icon}
+                      </span>
+                      <span
+                        className={cn(
+                          "truncate relative z-10 transition-all",
+                          collapsed && !mobileOpen ? "lg:hidden" : "flex-1",
+                        )}
+                      >
+                        {getLabel(item)}
+                      </span>
+                      {hasBadge && (
+                        <span
+                          className={cn(
+                            "inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[10px] font-bold rounded-full relative z-10",
+                            isActiveRoute
+                              ? "bg-primary-200 dark:bg-primary-800 text-primary-700 dark:text-primary-300"
+                              : "bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300",
+                            collapsed && !mobileOpen && "lg:hidden",
+                          )}
+                        >
+                          {item.badge! > 99 ? "99+" : item.badge}
+                        </span>
+                      )}
+                      {hasBadge && collapsed && !mobileOpen && (
+                        <span
+                          className={cn(
+                            "hidden lg:block absolute top-2.5 end-2.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-surface-900 shadow-sm",
+                            indicatorColor,
+                          )}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </>
+                  );
+                }}
+              </NavLink>
+            );
+          })}
+
+          {!(collapsed && !mobileOpen) && (
+            <div className="my-3 border-t border-surface-200 dark:border-surface-700" />
+          )}
+          <p
+            className={cn(
+              "text-[11px] font-semibold uppercase tracking-wider text-surface-400 dark:text-surface-500 mb-2 mt-6 px-3",
+              collapsed && !mobileOpen && "lg:hidden",
+            )}
+          >
+            {isAr ? "أخرى" : "Other"}
+          </p>
+          {bottomNavItemsWithBadge.map((item) => {
+            const hasBadge = item.badge !== undefined && item.badge > 0;
+            const indicatorColor = getIndicatorColor(item.to);
+
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  cn(
+                    "flex items-center rounded-xl text-sm font-medium transition-all duration-200 group relative",
+                    !(collapsed && !mobileOpen) && "gap-3 px-3 py-2.5 w-full",
+                    collapsed &&
+                      !mobileOpen &&
+                      "lg:w-12 lg:h-12 lg:p-0 lg:justify-center lg:mx-auto",
+                    isActive
+                      ? "bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 shadow-sm"
+                      : "text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-800/50 hover:text-surface-900 dark:hover:text-surface-200",
+                  )
                 }
-                return cn(
-                  "flex items-center rounded-xl text-sm font-medium transition-all duration-200 group relative",
-                  !(collapsed && !mobileOpen) && "gap-3 px-3 py-2.5 w-full",
-                  collapsed &&
-                    !mobileOpen &&
-                    "lg:w-12 lg:h-12 lg:p-0 lg:justify-center lg:mx-auto",
-                  isActiveRoute
-                    ? "bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 shadow-sm"
-                    : "text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-800/50 hover:text-surface-900 dark:hover:text-surface-200",
-                );
-              }}
-              title={collapsed && !mobileOpen ? getLabel(item) : undefined}
-            >
-              {({ isActive }) => {
-                let isActiveRoute = isActive;
-                if (item.to === "/dashboard/drivers") {
-                  const currentPath = window.location.pathname;
-                  isActiveRoute =
-                    currentPath === "/dashboard/drivers" ||
-                    currentPath === "/dashboard/drivers/";
-                }
-                return (
+                title={collapsed && !mobileOpen ? getLabel(item) : undefined}
+              >
+                {({ isActive }) => (
                   <>
-                    {isActiveRoute && (
+                    {isActive && (
                       <span
                         className={cn(
                           "absolute top-1/2 -translate-y-1/2 w-1 h-6 rounded-full bg-primary-600 dark:bg-primary-400 animate-scale-in",
@@ -527,115 +653,33 @@ const Sidebar: React.FC<SidebarProps> = ({
                     >
                       {getLabel(item)}
                     </span>
-                    {item.badge && (
+                    {hasBadge && (
                       <span
                         className={cn(
                           "inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[10px] font-bold rounded-full relative z-10",
-                          isActiveRoute
+                          isActive
                             ? "bg-primary-200 dark:bg-primary-800 text-primary-700 dark:text-primary-300"
                             : "bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300",
                           collapsed && !mobileOpen && "lg:hidden",
                         )}
                       >
-                        {item.badge > 99 ? "99+" : item.badge}
+                        {item.badge! > 99 ? "99+" : item.badge}
                       </span>
                     )}
-                    {item.badge && collapsed && !mobileOpen && (
+                    {hasBadge && collapsed && !mobileOpen && (
                       <span
-                        className="hidden lg:block absolute top-2.5 end-2.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-surface-900 shadow-sm"
+                        className={cn(
+                          "hidden lg:block absolute top-2.5 end-2.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-surface-900 shadow-sm",
+                          indicatorColor,
+                        )}
                         aria-hidden="true"
                       />
                     )}
                   </>
-                );
-              }}
-            </NavLink>
-          ))}
-
-          {!(collapsed && !mobileOpen) && (
-            <div className="my-3 border-t border-surface-200 dark:border-surface-700" />
-          )}
-          <p
-            className={cn(
-              "text-[11px] font-semibold uppercase tracking-wider text-surface-400 dark:text-surface-500 mb-2 mt-6 px-3",
-              collapsed && !mobileOpen && "lg:hidden",
-            )}
-          >
-            {isAr ? "أخرى" : "Other"}
-          </p>
-          {bottomNavItemsWithBadge.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center rounded-xl text-sm font-medium transition-all duration-200 group relative",
-                  !(collapsed && !mobileOpen) && "gap-3 px-3 py-2.5 w-full",
-                  collapsed &&
-                    !mobileOpen &&
-                    "lg:w-12 lg:h-12 lg:p-0 lg:justify-center lg:mx-auto",
-                  isActive
-                    ? "bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 shadow-sm"
-                    : "text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-800/50 hover:text-surface-900 dark:hover:text-surface-200",
-                )
-              }
-              title={collapsed && !mobileOpen ? getLabel(item) : undefined}
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <span
-                      className={cn(
-                        "absolute top-1/2 -translate-y-1/2 w-1 h-6 rounded-full bg-primary-600 dark:bg-primary-400 animate-scale-in",
-                        isAr
-                          ? "right-0 rounded-l-full"
-                          : "left-0 rounded-r-full",
-                        collapsed &&
-                          !mobileOpen &&
-                          (isAr ? "lg:-right-3" : "lg:-left-3"),
-                      )}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span
-                    className="absolute inset-0 rounded-xl bg-primary-500/0 group-hover:bg-primary-500/5 dark:group-hover:bg-primary-400/5 transition-colors duration-300"
-                    aria-hidden="true"
-                  />
-                  <span className="relative z-10 flex-shrink-0">
-                    {item.icon}
-                  </span>
-                  <span
-                    className={cn(
-                      "truncate relative z-10 transition-all",
-                      collapsed && !mobileOpen ? "lg:hidden" : "flex-1",
-                    )}
-                  >
-                    {getLabel(item)}
-                  </span>
-                  {item.badge && (
-                    <span
-                      className={cn(
-                        "inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[10px] font-bold rounded-full relative z-10",
-                        isActive
-                          ? "bg-primary-200 dark:bg-primary-800 text-primary-700 dark:text-primary-300"
-                          : "bg-surface-200 dark:bg-surface-700 text-surface-600 dark:text-surface-300",
-                        collapsed && !mobileOpen && "lg:hidden",
-                      )}
-                    >
-                      {item.badge > 99 ? "99+" : item.badge}
-                    </span>
-                  )}
-                  {item.badge && collapsed && !mobileOpen && (
-                    <span
-                      className="hidden lg:block absolute top-2.5 end-2.5 w-2 h-2 rounded-full bg-error-500 ring-2 ring-white dark:ring-surface-900 shadow-sm"
-                      aria-hidden="true"
-                    />
-                  )}
-                </>
-              )}
-            </NavLink>
-          ))}
+                )}
+              </NavLink>
+            );
+          })}
         </nav>
 
         {/* User Footer Section */}
@@ -984,7 +1028,7 @@ const Navbar: React.FC<NavbarProps> = ({ onMenuClick }) => {
   return (
     <header
       className={cn(
-        "h-16 sticky top-0 z-30 bg-surface-50/80 dark:bg-surface-950/80 backdrop-blur-xl backdrop-saturate-150",
+        "h-16 flex-shrink-0 sticky top-0 z-30 bg-surface-50/80 dark:bg-surface-950/80 backdrop-blur-xl backdrop-saturate-150",
         "border-b border-surface-200/50 dark:border-surface-800/50",
         "flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-4 lg:px-6 transition-all duration-300",
       )}

@@ -33,7 +33,6 @@ interface ValidationErrors {
   notes?: string;
 }
 
-/** Normalized city-area row (the exact shape isn't in swagger yet — be defensive). */
 interface CityAreaOption {
   id: string;
   name: string;
@@ -49,12 +48,6 @@ const NAME_MAX = 100;
 const EMAIL_MAX = 200;
 const PHONE_MAX = 20;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/**
- * Egyptian mobile numbers:
- *   010xxxxxxxx, 011xxxxxxxx, 012xxxxxxxx, 015xxxxxxxx
- * Accepts optional +20 or 0020 prefix, or bare 0 / no prefix.
- */
 const EGYPTIAN_PHONE_RE = /^(?:\+20|0020|0)?1[0125]\d{8}$/;
 
 // ============================================
@@ -70,7 +63,7 @@ const t = {
   fullName: { ar: "الاسم الكامل", en: "Full Name" },
   fullNamePlaceholder: { ar: "أحمد محمد", en: "Ahmed Mohamed" },
   phoneNumber: { ar: "رقم الهاتف", en: "Phone Number" },
-  phoneNumberPlaceholder: { ar: "01012345678", en: "01012345678" },
+  phoneNumberPlaceholder: { ar: "01xxxxxxxx", en: "01xxxxxxxx" },
   email: { ar: "البريد الإلكتروني", en: "Email" },
   emailPlaceholder: { ar: "you@example.com", en: "you@example.com" },
   city: { ar: "المدينة", en: "City" },

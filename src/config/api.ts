@@ -8,7 +8,7 @@ export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as
 
 export const ENDPOINTS = {
   // ============================================
-  // Authentication
+  // Authentication & Onboarding
   // ============================================
   AUTH: {
     LOGIN: "/api/auth/login",
@@ -44,6 +44,7 @@ export const ENDPOINTS = {
       `/api/supervisor/driver-requests/${id}/reject`,
 
     ORDERS: "/api/supervisor/orders",
+    ORDER_BY_ID: (orderId: string) => `/api/supervisor/orders/${orderId}`,
     ORDERS_UNASSIGNED: "/api/supervisor/orders/unassigned",
     ASSIGN_ORDER: "/api/supervisor/orders/assign",
     REASSIGN_ORDER: (orderId: string) =>
@@ -60,17 +61,7 @@ export const ENDPOINTS = {
     TRANSACTIONS: "/api/wallet/transactions",
     TRANSACTION_BY_ID: (id: string) => `/api/wallet/transactions/${id}`,
     WITHDRAWALS: "/api/wallet/withdrawals",
-    WITHDRAWAL_BY_ID: (id: string) => `/api/wallet/withdrawals/${id}`,
-    PAYMENT_NUMBERS: "/api/wallet/payment-numbers",
-    TOPUP: "/api/wallet/topup",
-    TOPUP_BY_ID: (id: string) => `/api/wallet/topup/${id}`,
-    TRANSFER_LOOKUP: "/api/wallet/transfer/lookup",
-    TRANSFERS: "/api/wallet/transfers",
-    TRANSFER_BY_ID: (id: string) => `/api/wallet/transfers/${id}`,
-    PIN_STATUS: "/api/wallet/pin/status",
-    PIN_SET: "/api/wallet/pin/set",
-    PIN_CHANGE: "/api/wallet/pin/change",
-    PIN_RESET: "/api/wallet/pin/reset",
+    WITHDRAWAL_BY_ID: (id: string) => `/api/wallet/withdrawals/${id}`
   },
 
   // ============================================
@@ -86,13 +77,14 @@ export const ENDPOINTS = {
   },
 
   // ============================================
-  // Files
+  // Media / Files
   // ============================================
   FILES: {
-    UPLOAD: "/api/files/upload",
-    UPLOAD_MULTIPLE: "/api/files/upload-multiple",
-    DELETE: (path: string) => `/api/files/${path}`,
-    INFO: "/api/files/info",
+    UPLOAD: "/api/media/upload",
+    UPLOAD_MULTIPLE: "/api/media/upload-multiple",
+    MY: "/api/media/my",
+    BY_ID: (id: string) => `/api/media/${id}`,
+    DELETE: (pathOrId: string) => `/api/media/${pathOrId}`,
   },
 
   // ============================================

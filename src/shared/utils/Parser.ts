@@ -20,7 +20,7 @@ export function resolveMediaUrl(
   if (/^https?:\/\//i.test(raw)) return raw;
 
   if (raw.startsWith("/")) {
-    return `${API_URL}${raw.replace(/\/Store\//g, "/stores/")}`;
+    return `${API_URL}${raw.replace(/\/Supervisor\//g, "/supervisors/")}`;
   }
 
   return `${API_URL}/${raw}`;
