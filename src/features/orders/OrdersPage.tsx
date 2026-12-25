@@ -1,9 +1,12 @@
 import { useState, useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLanguage } from "@/shared/hooks/useLanguage";
-import { useFleetOrders } from "@/shared/hooks/useFleetOrders";
+import {
+  useFleetOrders,
+  isCashOrder,
+  isDriverBlockedForOrder,
+} from "@/shared/hooks/useFleetOrders";
 import { apiClient } from "@/lib/api-client";
-import { ENDPOINTS } from "@/config/api";
 import { formatCurrency, getRelativeTime } from "@shared/utils/formatters";
 import { cn } from "@shared/utils/cn";
 import type {
@@ -12,38 +15,15 @@ import type {
   PagedResult,
 } from "@shared/types";
 
-interface OrderHandlingProfile {
-  temperatureClass?: string | null;
-  preparationType?: string | null;
-  maximumHoldingDurationMinutes?: number | null;
-  maximumTransitDurationMinutes?: number | null;
-  requiredStorage?: string | null;
-  handlingInstructions?: string | null;
-  compatibilityGroup?: string | null;
-}
+// ============================================
+// Local helper types
+// ============================================
 
-interface OrderProductItem {
-  id?: string;
-  productId?: string;
-  productName?: string | null;
-  productNameAr?: string | null;
-  productNameEn?: string | null;
-  quantity: number;
-  unitPrice?: number | null;
-  subtotal?: number | null;
-  specialInstructions?: string | null;
-  options?: string[] | null;
-  temperatureClass?: string | null;
-  handlingInstructions?: string | null;
-  handlingProfile?: OrderHandlingProfile | null;
-}
-
-interface OrderLocationParty {
+interface PublicStoreLookup {
   id?: string;
   name?: string | null;
   nameAr?: string | null;
   nameEn?: string | null;
-  fullName?: string | null;
   phoneNumber?: string | null;
   phone?: string | null;
   address?: string | null;
@@ -57,7 +37,6 @@ interface OrderLocationParty {
   cityEn?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  additionalInstructions?: string | null;
 }
 
 function unwrapApiPayload<T = unknown>(value: unknown): T | null {
@@ -92,22 +71,20 @@ function unwrapApiPayload<T = unknown>(value: unknown): T | null {
   return (payload ?? null) as T | null;
 }
 
-interface SupervisorOrderExpandedDto
-  extends Omit<
-    SupervisorOrderDto,
-    "subtotal" | "deliveryFee" | "discount" | "items"
-  > {
-  storeId?: string | null;
-  store?: OrderLocationParty | null;
-  customer?: OrderLocationParty | null;
-  deliveryAddressDetails?: OrderLocationParty | null;
-
-  paymentMethod?: string | null;
-  subtotal?: number | null;
-  deliveryFee?: number | null;
-  discount?: number | null;
-  notes?: string | null;
-  items?: OrderProductItem[] | null;
+function buildMapsUrl(
+  lat?: number | null,
+  lng?: number | null,
+): string | null {
+  if (
+    typeof lat !== "number" ||
+    typeof lng !== "number" ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  return `https://www.google.com/maps?q=${lat},${lng}`;
 }
 
 // ============================================
@@ -125,15 +102,17 @@ const t = {
   tabPending: { ar: "طلبات غير مسندة", en: "Unassigned Orders" },
   tabActive: { ar: "طلبات نشطة", en: "Active Orders" },
 
-  // Table
-  orderNumber: { ar: "رقم الطلب", en: "Order #" },
+  // Labels
   customer: { ar: "العميل", en: "Customer" },
   store: { ar: "المتجر", en: "Store" },
   driver: { ar: "السائق", en: "Driver" },
   amount: { ar: "المبلغ", en: "Amount" },
-  status: { ar: "الحالة", en: "Status" },
-  time: { ar: "الوقت", en: "Time" },
-  actions: { ar: "إجراءات", en: "Actions" },
+  paymentMethod: { ar: "طريقة الدفع", en: "Payment" },
+  cashToCollect: { ar: "المطلوب تحصيله", en: "Cash to Collect" },
+  cashLabel: { ar: "نقدي (Cash)", en: "Cash" },
+  walletLabel: { ar: "محفظة (Wallet)", en: "Wallet" },
+  tamamDelivery: { ar: "توصيل تمام", en: "Tamam Delivery" },
+  storeDelivery: { ar: "توصيل المتجر", en: "Store Delivery" },
 
   // Expanded details
   storeInfoAndLocation: {
@@ -157,20 +136,18 @@ const t = {
     ar: "لا توجد تفاصيل منتجات متاحة لهذا الطلب",
     en: "No item details available for this order",
   },
-  loadingDetails: {
-    ar: "جاري تحميل التفاصيل...",
-    en: "Loading order details...",
+  loadingStore: {
+    ar: "جاري تحميل بيانات المتجر...",
+    en: "Loading store location...",
   },
   specialInstructions: {
     ar: "ملاحظات العميل",
     en: "Special Instructions",
   },
-  paymentMethod: { ar: "طريقة الدفع", en: "Payment" },
   subtotal: { ar: "المجموع الفرعي", en: "Subtotal" },
   deliveryFee: { ar: "التوصيل", en: "Delivery Fee" },
   discount: { ar: "الخصم", en: "Discount" },
   total: { ar: "الإجمالي", en: "Total" },
-  temperatureClass: { ar: "الحرارة / التصنيف", en: "Temperature" },
   maxHolding: { ar: "أقصى حفظ", en: "Max Hold" },
   maxTransit: { ar: "أقصى توصيل", en: "Max Transit" },
   requiredStorage: { ar: "التخزين", en: "Storage" },
@@ -178,24 +155,45 @@ const t = {
   compatibilityGroup: { ar: "التوافق", en: "Group" },
   handlingInstructions: { ar: "تعليمات المناولة", en: "Handling" },
   minutes: { ar: "دقيقة", en: "min" },
+  readyAt: { ar: "جاهز منذ", en: "Ready" },
 
   // Real API order statuses
-  statusAssigned: { ar: "تم الإسناد", en: "Assigned" },
-  statusAccepted: { ar: "مقبول", en: "Accepted" },
-  statusPreparing: { ar: "قيد التحضير", en: "Preparing" },
-  statusArrivedAtStore: { ar: "وصل للمتجر", en: "Arrived at Store" },
-  statusReadyForPickup: { ar: "جاهز للاستلام", en: "Ready for Pickup" },
-  statusAssignedToTrip: { ar: "مضاف لرحلة", en: "Assigned to Trip" },
-  statusPickedUp: { ar: "تم الاستلام", en: "Picked Up" },
-  statusInTransit: { ar: "في الطريق", en: "In Transit" },
-  statusDelivered: { ar: "تم التوصيل", en: "Delivered" },
-  statusCancelled: { ar: "ملغي", en: "Cancelled" },
-  statusRejected: { ar: "مرفوض", en: "Rejected" },
+  statusPendingAcceptance: {
+    ar: "بانتظار قبول المتجر",
+    en: "Pending Acceptance",
+  },
   statusAcceptanceTimeout: {
     ar: "انتهت مهلة القبول",
     en: "Acceptance Timeout",
   },
+  statusRejected: { ar: "مرفوض", en: "Rejected" },
+  statusAccepted: { ar: "مقبول", en: "Accepted" },
+  statusPreparationScheduled: {
+    ar: "تحضير مجدول",
+    en: "Prep Scheduled",
+  },
+  statusPreparing: { ar: "قيد التحضير", en: "Preparing" },
+  statusReadyForPickup: { ar: "جاهز للاستلام", en: "Ready for Pickup" },
+  statusAssignedToTrip: { ar: "مضاف لرحلة", en: "Assigned to Trip" },
+  statusPickedUp: { ar: "تم الاستلام", en: "Picked Up" },
+  statusInTransit: { ar: "في الطريق", en: "In Transit" },
+  statusStoreDeliveryPending: {
+    ar: "توصيل متجر (معلق)",
+    en: "Store Delivery Pending",
+  },
+  statusStorePreparingDispatch: {
+    ar: "تجهيز إرسال المتجر",
+    en: "Store Dispatch Prep",
+  },
+  statusStoreOutForDelivery: {
+    ar: "خارج للتوصيل (المتجر)",
+    en: "Store Out for Delivery",
+  },
+  statusDelivered: { ar: "تم التوصيل", en: "Delivered" },
+  statusCancelled: { ar: "ملغي", en: "Cancelled" },
   statusFailed: { ar: "فشل", en: "Failed" },
+  statusAssigned: { ar: "تم الإسناد", en: "Assigned" },
+  statusArrivedAtStore: { ar: "وصل للمتجر", en: "Arrived at Store" },
 
   // Actions
   assign: { ar: "تعيين", en: "Assign" },
@@ -219,13 +217,27 @@ const t = {
   noDrivers: { ar: "لا يوجد سائقين متاحين", en: "No available drivers" },
   dismiss: { ar: "إغلاق", en: "Dismiss" },
   loadingDrivers: { ar: "جاري تحميل السائقين...", en: "Loading drivers..." },
+  driverCashBlockedTag: { ar: "موقوف كاش", en: "Cash blocked" },
+  driverNoInsuranceTag: { ar: "بدون تأمين", en: "No insurance" },
+  driverCashBlockedWarning: {
+    ar: "محفظة السائق تتجاوز حد المديونية المسموح للطلبات النقدية.",
+    en: "This driver's wallet debt exceeds the cash-order limit.",
+  },
+  driverNoInsuranceWarning: {
+    ar: "تنبيه: السائق ليس لديه تأمين نشط حالياً.",
+    en: "Note: This driver does not currently have active insurance.",
+  },
+  allDriversCashBlocked: {
+    ar: "جميع السائقين المتاحين موقوفون عن الطلبات النقدية بسبب مديونية المحفظة.",
+    en: "All available drivers are currently blocked from cash orders due to wallet debt.",
+  },
 
   // Empty
   noPending: { ar: "لا توجد طلبات غير مسندة", en: "No unassigned orders" },
   noActive: { ar: "لا توجد طلبات نشطة", en: "No active orders" },
   noPendingDesc: {
-    ar: "جميع الطلبات تم إسنادها لسائقين",
-    en: "All orders have been assigned to drivers",
+    ar: "جميع الطلبات تم إسنادها لسائقين أو لم تتجاوز مهلة القبول",
+    en: "All orders are assigned or within the driver acceptance grace period",
   },
   noActiveDesc: {
     ar: "لا توجد طلبات قيد التوصيل حالياً",
@@ -281,18 +293,28 @@ const TEMPERATURE_META: Record<
   },
 };
 
-// ============================================
-// Status Config
-// ============================================
-
-const getOrderStatusConfig = (isAr: boolean) => {
+const getOrderStatusConfig = (
+  isAr: boolean,
+): Record<string, { label: string; className: string; dot: string }> => {
   const tr = (key: keyof typeof t) => (isAr ? t[key].ar : t[key].en);
   return {
-    Assigned: {
-      label: tr("statusAssigned"),
+    PendingAcceptance: {
+      label: tr("statusPendingAcceptance"),
       className:
-        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
-      dot: "bg-info-500",
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    AcceptanceTimeout: {
+      label: tr("statusAcceptanceTimeout"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Rejected: {
+      label: tr("statusRejected"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
     },
     Accepted: {
       label: tr("statusAccepted"),
@@ -300,17 +322,17 @@ const getOrderStatusConfig = (isAr: boolean) => {
         "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
       dot: "bg-info-500",
     },
+    PreparationScheduled: {
+      label: tr("statusPreparationScheduled"),
+      className:
+        "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-500/20",
+      dot: "bg-purple-500",
+    },
     Preparing: {
       label: tr("statusPreparing"),
       className:
         "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-500/20",
       dot: "bg-purple-500",
-    },
-    ArrivedAtStore: {
-      label: tr("statusArrivedAtStore"),
-      className:
-        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
-      dot: "bg-warning-500",
     },
     ReadyForPickup: {
       label: tr("statusReadyForPickup"),
@@ -336,35 +358,29 @@ const getOrderStatusConfig = (isAr: boolean) => {
         "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
       dot: "bg-primary-500",
     },
+    StoreDeliveryPending: {
+      label: tr("statusStoreDeliveryPending"),
+      className:
+        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
+      dot: "bg-info-500",
+    },
+    StorePreparingDispatch: {
+      label: tr("statusStorePreparingDispatch"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    StoreOutForDelivery: {
+      label: tr("statusStoreOutForDelivery"),
+      className:
+        "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
+      dot: "bg-primary-500",
+    },
     Delivered: {
       label: tr("statusDelivered"),
       className:
         "bg-success-50 text-success-700 border-success-200 dark:bg-success-500/10 dark:text-success-400 dark:border-success-500/20",
       dot: "bg-success-500",
-    },
-    Cancelled: {
-      label: tr("statusCancelled"),
-      className:
-        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-      dot: "bg-error-500",
-    },
-    Rejected: {
-      label: tr("statusRejected"),
-      className:
-        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-      dot: "bg-error-500",
-    },
-    AcceptanceTimeout: {
-      label: tr("statusAcceptanceTimeout"),
-      className:
-        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-      dot: "bg-error-500",
-    },
-    Failed: {
-      label: tr("statusFailed"),
-      className:
-        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-      dot: "bg-error-500",
     },
     DeliveryFailed: {
       label: tr("statusFailed"),
@@ -372,98 +388,63 @@ const getOrderStatusConfig = (isAr: boolean) => {
         "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
       dot: "bg-error-500",
     },
-  } as Record<string, { label: string; className: string; dot: string }>;
+    Cancelled: {
+      label: tr("statusCancelled"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Assigned: {
+      label: tr("statusAssigned"),
+      className:
+        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
+      dot: "bg-info-500",
+    },
+    ArrivedAtStore: {
+      label: tr("statusArrivedAtStore"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    Failed: {
+      label: tr("statusFailed"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+  };
 };
 
 // ============================================
-// Helpers
-// ============================================
-
-function buildMapsUrl(
-  lat?: number | null,
-  lng?: number | null,
-): string | null {
-  if (
-    typeof lat !== "number" ||
-    typeof lng !== "number" ||
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
-    (lat === 0 && lng === 0)
-  ) {
-    return null;
-  }
-  return `https://www.google.com/maps?q=${lat},${lng}`;
-}
-
-// ============================================
-// Expanded Order Panel (mounts ONLY when expanded)
+// Expanded Order Panel
 // ============================================
 
 const OrderExpandedDetails: React.FC<{
-  order: SupervisorOrderExpandedDto;
+  order: SupervisorOrderDto;
   isAr: boolean;
   lang: (obj: { ar: string; en: string }) => string;
 }> = ({ order, isAr, lang }) => {
-  const hasInlineDetails =
-    (order.items?.length ?? 0) > 0 ||
-    typeof order.storeLatitude === "number" ||
-    typeof order.deliveryLatitude === "number";
-
-  const { data: detailData, isLoading: detailLoading } =
-    useQuery<SupervisorOrderExpandedDto | null>({
-      queryKey: ["fleet-order-detail", order.storeOrderId],
-      queryFn: async () => {
-        try {
-          const response = await apiClient.get<unknown>(
-            `${ENDPOINTS.SUPERVISOR.ORDERS}/${encodeURIComponent(order.storeOrderId)}`,
-          );
-          return unwrapApiPayload<SupervisorOrderExpandedDto>(response);
-        } catch {
-          return null;
-        }
-      },
-      enabled: !hasInlineDetails,
-      staleTime: 30_000,
-      retry: false,
-    });
-
-  const d: SupervisorOrderExpandedDto = detailData
-    ? { ...order, ...detailData }
-    : order;
-
-  // Lazy-fetch store address & coordinates from public stores endpoint ONLY when expanded
-  const resolvedStoreId = d.storeId ?? d.store?.id ?? null;
-  const searchStoreName = (d.storeName || d.storeNameAr || "").trim();
-  const hasStoreAddressAlready = Boolean(
-    d.store?.fullAddress ||
-      d.store?.address ||
-      d.storeAddress ||
-      (typeof d.storeLatitude === "number" && d.storeLatitude !== 0),
+  const searchStoreName = (order.storeName || order.storeNameAr || "").trim();
+  const hasStoreLocationAlready = Boolean(
+    order.storeAddress &&
+      typeof order.storeLatitude === "number" &&
+      typeof order.storeLongitude === "number" &&
+      (order.storeLatitude !== 0 || order.storeLongitude !== 0),
   );
 
-  const publicStoreLookupKey = resolvedStoreId || searchStoreName;
+  // Lazy fallback lookup ONLY if backend didn't populate store coords/address
   const { data: publicStore, isLoading: storeLoading } =
-    useQuery<OrderLocationParty | null>({
-      // This component is mounted only while the order row is expanded, so
-      // this query cannot run for collapsed orders.
-      queryKey: ["public-store-detail", publicStoreLookupKey],
+    useQuery<PublicStoreLookup | null>({
+      queryKey: ["public-store-lookup", searchStoreName],
       queryFn: async () => {
-        if (!publicStoreLookupKey) return null;
-
+        if (!searchStoreName) return null;
         try {
-          if (resolvedStoreId) {
-            const response = await apiClient.get<unknown>(
-              `/api/browse/stores/${encodeURIComponent(resolvedStoreId)}`,
-            );
-            return unwrapApiPayload<OrderLocationParty>(response);
-          }
-
           const response = await apiClient.get<unknown>(
             "/api/browse/stores/search",
             { Search: searchStoreName, PageSize: 5 },
           );
           const payload = unwrapApiPayload<
-            PagedResult<OrderLocationParty> | OrderLocationParty[]
+            PagedResult<PublicStoreLookup> | PublicStoreLookup[]
           >(response);
           const list = Array.isArray(payload)
             ? payload
@@ -471,107 +452,65 @@ const OrderExpandedDetails: React.FC<{
               ? payload.items
               : [];
           const lower = searchStoreName.toLocaleLowerCase();
-
           return (
-            list.find((store) => {
-              const names = [store.nameEn, store.nameAr, store.name]
-                .filter((name): name is string => Boolean(name))
-                .map((name) => name.trim().toLocaleLowerCase());
-              return names.includes(lower);
-            }) ?? list[0] ?? null
+            list.find((s) =>
+              [s.nameEn, s.nameAr, s.name]
+                .filter((n): n is string => Boolean(n))
+                .some((n) => n.trim().toLocaleLowerCase() === lower),
+            ) ??
+            list[0] ??
+            null
           );
         } catch {
           return null;
         }
       },
-      enabled:
-        !hasStoreAddressAlready && Boolean(publicStoreLookupKey),
+      enabled: !hasStoreLocationAlready && Boolean(searchStoreName),
       staleTime: 5 * 60_000,
       retry: false,
     });
 
-  // Store info & coordinates
   const storeName =
     (isAr
-      ? d.storeNameAr ||
-        d.store?.nameAr ||
-        publicStore?.nameAr ||
-        d.storeName ||
-        publicStore?.nameEn
-      : d.storeName ||
-        d.store?.nameEn ||
-        publicStore?.nameEn ||
-        d.storeNameAr ||
-        publicStore?.nameAr) ||
-    d.store?.name ||
-    publicStore?.name ||
-    "—";
+      ? order.storeNameAr || order.storeName || publicStore?.nameAr
+      : order.storeName || order.storeNameAr || publicStore?.nameEn) || "—";
 
   const storePhone =
-    d.store?.phoneNumber ||
-    d.store?.phone ||
-    d.storePhone ||
-    publicStore?.phoneNumber ||
-    publicStore?.phone;
+    order.storePhone || publicStore?.phoneNumber || publicStore?.phone;
 
-  const publicStoreStreet = isAr
+  const fallbackStreet = isAr
     ? publicStore?.streetAr || publicStore?.streetEn || publicStore?.street
     : publicStore?.streetEn || publicStore?.streetAr || publicStore?.street;
-  const publicStoreCity = isAr
+  const fallbackCity = isAr
     ? publicStore?.cityAr || publicStore?.cityEn || publicStore?.city
     : publicStore?.cityEn || publicStore?.cityAr || publicStore?.city;
 
   const storeAddress =
-    d.store?.fullAddress ||
-    d.store?.address ||
-    [d.store?.street, d.store?.district, d.store?.city]
-      .filter(Boolean)
-      .join(", ") ||
-    d.storeAddress ||
+    order.storeAddress ||
     publicStore?.fullAddress ||
     publicStore?.address ||
-    [publicStoreStreet, publicStore?.district, publicStoreCity]
+    [fallbackStreet, publicStore?.district, fallbackCity]
       .filter(Boolean)
       .join(", ") ||
     null;
 
-  const storeLat =
-    d.store?.latitude ?? d.storeLatitude ?? publicStore?.latitude ?? null;
-  const storeLng =
-    d.store?.longitude ?? d.storeLongitude ?? publicStore?.longitude ?? null;
+  const storeLat = order.storeLatitude ?? publicStore?.latitude ?? null;
+  const storeLng = order.storeLongitude ?? publicStore?.longitude ?? null;
   const storeMapsUrl = buildMapsUrl(storeLat, storeLng);
 
-  // Customer info & coordinates
-  const customerName =
-    d.customer?.fullName || d.customer?.name || d.customerName || "—";
-  const customerPhone =
-    d.customer?.phoneNumber || d.customer?.phone || d.customerPhone;
-  const customerAddress =
-    d.deliveryAddressDetails?.fullAddress ||
-    d.deliveryAddressDetails?.address ||
-    d.customer?.fullAddress ||
-    d.customer?.address ||
-    d.deliveryAddress ||
-    null;
-  const customerLat =
-    d.deliveryAddressDetails?.latitude ??
-    d.deliveryLatitude ??
-    d.customer?.latitude ??
-    null;
-  const customerLng =
-    d.deliveryAddressDetails?.longitude ??
-    d.deliveryLongitude ??
-    d.customer?.longitude ??
-    null;
+  const customerName = order.customerName || "—";
+  const customerPhone = order.customerPhone;
+  const customerAddress = order.deliveryAddress || null;
+  const customerLat = order.deliveryLatitude ?? null;
+  const customerLng = order.deliveryLongitude ?? null;
   const customerMapsUrl = buildMapsUrl(customerLat, customerLng);
-  const addressInstructions = d.deliveryAddressDetails?.additionalInstructions;
 
-  const items = d.items ?? [];
-  const orderNotes = d.specialInstructions || d.notes;
+  const items = order.items ?? [];
+  const cash = isCashOrder(order);
 
   return (
     <div className="border-t border-surface-100 dark:border-surface-800 bg-surface-50/70 dark:bg-surface-800/20 p-5 space-y-4">
-      {(detailLoading || storeLoading) && (
+      {storeLoading && (
         <div className="flex items-center gap-2 text-xs text-surface-400">
           <svg
             className="w-3.5 h-3.5 animate-spin text-primary-500"
@@ -592,7 +531,7 @@ const OrderExpandedDetails: React.FC<{
               d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
             />
           </svg>
-          <span>{lang(t.loadingDetails)}</span>
+          <span>{lang(t.loadingStore)}</span>
         </div>
       )}
 
@@ -601,26 +540,9 @@ const OrderExpandedDetails: React.FC<{
         {/* Store Info & Location */}
         <div className="rounded-2xl bg-white dark:bg-surface-900 border border-surface-200/80 dark:border-surface-800 p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-surface-100 dark:border-surface-800">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.7}
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M13.5 21v-7.5a.75.75 0 0 1 .75-.75h3a.75.75 0 0 1 .75.75V21m-4.5 0H2.36m11.14 0H18m0 0h3.64m-1.39 0V9.349M3.75 21V9.349m0 0a3.001 3.001 0 0 0 3.75-.615A2.993 2.993 0 0 0 9.75 9.75c.896 0 1.7-.393 2.25-1.016a2.993 2.993 0 0 0 2.25 1.016c.896 0 1.7-.393 2.25-1.015a3.001 3.001 0 0 0 3.75.614"
-                  />
-                </svg>
-              </span>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-surface-600 dark:text-surface-300">
-                {lang(t.storeInfoAndLocation)}
-              </h4>
-            </div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-surface-600 dark:text-surface-300">
+              {lang(t.storeInfoAndLocation)}
+            </h4>
             {storeMapsUrl && (
               <a
                 href={storeMapsUrl}
@@ -629,24 +551,6 @@ const OrderExpandedDetails: React.FC<{
                 onClick={(e) => e.stopPropagation()}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/10 dark:text-primary-400 dark:hover:bg-primary-500/20 transition-colors"
               >
-                <svg
-                  className="w-3.5 h-3.5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.8}
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
-                  />
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"
-                  />
-                </svg>
                 {lang(t.openInMaps)}
               </a>
             )}
@@ -663,19 +567,6 @@ const OrderExpandedDetails: React.FC<{
               dir="ltr"
               className="inline-flex items-center gap-1.5 text-xs font-mono text-primary-600 dark:text-primary-400 hover:underline"
             >
-              <svg
-                className="w-3.5 h-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                strokeWidth={1.7}
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25Z"
-                />
-              </svg>
               {storePhone}
             </a>
           )}
@@ -706,26 +597,9 @@ const OrderExpandedDetails: React.FC<{
         {/* Customer Info & Location */}
         <div className="rounded-2xl bg-white dark:bg-surface-900 border border-surface-200/80 dark:border-surface-800 p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-surface-100 dark:border-surface-800">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-lg bg-info-50 dark:bg-info-500/10 text-info-600 dark:text-info-400 flex items-center justify-center">
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.7}
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"
-                  />
-                </svg>
-              </span>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-surface-600 dark:text-surface-300">
-                {lang(t.customerInfoAndLocation)}
-              </h4>
-            </div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-surface-600 dark:text-surface-300">
+              {lang(t.customerInfoAndLocation)}
+            </h4>
             {customerMapsUrl && (
               <a
                 href={customerMapsUrl}
@@ -734,24 +608,6 @@ const OrderExpandedDetails: React.FC<{
                 onClick={(e) => e.stopPropagation()}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-500/10 dark:text-primary-400 dark:hover:bg-primary-500/20 transition-colors"
               >
-                <svg
-                  className="w-3.5 h-3.5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.8}
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
-                  />
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"
-                  />
-                </svg>
                 {lang(t.openInMaps)}
               </a>
             )}
@@ -768,19 +624,6 @@ const OrderExpandedDetails: React.FC<{
               dir="ltr"
               className="inline-flex items-center gap-1.5 text-xs font-mono text-primary-600 dark:text-primary-400 hover:underline"
             >
-              <svg
-                className="w-3.5 h-3.5"
-                fill="none"
-                viewBox="0 0 24 24"
-                strokeWidth={1.7}
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25Z"
-                />
-              </svg>
               {customerPhone}
             </a>
           )}
@@ -788,12 +631,6 @@ const OrderExpandedDetails: React.FC<{
           {customerAddress && (
             <p className="text-xs text-surface-600 dark:text-surface-400 leading-relaxed">
               {customerAddress}
-            </p>
-          )}
-
-          {addressInstructions && (
-            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 px-2.5 py-1.5 rounded-lg">
-              {addressInstructions}
             </p>
           )}
 
@@ -815,26 +652,41 @@ const OrderExpandedDetails: React.FC<{
       </div>
 
       {/* Special Instructions */}
-      {orderNotes && (
+      {order.specialInstructions && (
         <div className="rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
           <span className="font-semibold me-1.5">
             {lang(t.specialInstructions)}:
           </span>
-          {orderNotes}
+          {order.specialInstructions}
         </div>
       )}
 
       {/* Products & Handling Profile Info */}
       <div className="rounded-2xl bg-white dark:bg-surface-900 border border-surface-200/80 dark:border-surface-800 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-surface-100 dark:border-surface-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-surface-100 dark:border-surface-800">
           <h4 className="text-xs font-bold uppercase tracking-wider text-surface-600 dark:text-surface-300">
             {lang(t.productsAndHandling)}
           </h4>
-          {d.paymentMethod && (
-            <span className="text-xs text-surface-500 dark:text-surface-400">
-              {lang(t.paymentMethod)}: <strong>{d.paymentMethod}</strong>
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {order.paymentMethod && (
+              <span
+                className={cn(
+                  "px-2.5 py-0.5 rounded-full font-semibold",
+                  cash
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                    : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300",
+                )}
+              >
+                {lang(t.paymentMethod)}:{" "}
+                {cash ? lang(t.cashLabel) : lang(t.walletLabel)}
+              </span>
+            )}
+            {cash && (order.cashToCollect ?? 0) > 0 && (
+              <span className="font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                {lang(t.cashToCollect)}: {formatCurrency(order.cashToCollect)}
+              </span>
+            )}
+          </div>
         </div>
 
         {items.length === 0 ? (
@@ -846,22 +698,13 @@ const OrderExpandedDetails: React.FC<{
             {items.map((item, idx) => {
               const name =
                 (isAr
-                  ? item.productNameAr || item.productNameEn
-                  : item.productNameEn || item.productNameAr) ||
-                item.productName ||
-                "—";
-              const lineTotal =
-                item.subtotal ??
-                (typeof item.unitPrice === "number"
-                  ? item.unitPrice * item.quantity
-                  : null);
+                  ? item.productNameAr || item.productName
+                  : item.productName || item.productNameAr) || "—";
               const hp = item.handlingProfile;
-              const tempClass = hp?.temperatureClass || item.temperatureClass;
+              const tempClass = hp?.temperatureClass;
               const tempMeta = tempClass
                 ? TEMPERATURE_META[tempClass]
                 : undefined;
-              const instructions =
-                hp?.handlingInstructions || item.handlingInstructions;
 
               return (
                 <div
@@ -903,17 +746,14 @@ const OrderExpandedDetails: React.FC<{
                       )}
                     </div>
 
-                    {lineTotal !== null && (
-                      <span className="text-xs font-semibold text-surface-700 dark:text-surface-300 tabular-nums flex-shrink-0">
-                        {formatCurrency(lineTotal)}
-                      </span>
-                    )}
+                    <span className="text-xs font-semibold text-surface-700 dark:text-surface-300 tabular-nums flex-shrink-0">
+                      {formatCurrency(item.subtotal)}
+                    </span>
                   </div>
 
-                  {/* Handling Profile Specs */}
-                  {(hp || instructions) && (
+                  {hp && (
                     <div className="ps-8 flex flex-wrap items-center gap-2 text-[11px] text-surface-600 dark:text-surface-400">
-                      {hp?.maximumHoldingDurationMinutes ? (
+                      {hp.maximumHoldingDurationMinutes > 0 && (
                         <span className="px-2 py-0.5 rounded bg-surface-100 dark:bg-surface-800">
                           {lang(t.maxHolding)}:{" "}
                           <strong>
@@ -921,8 +761,8 @@ const OrderExpandedDetails: React.FC<{
                             {lang(t.minutes)}
                           </strong>
                         </span>
-                      ) : null}
-                      {hp?.maximumTransitDurationMinutes ? (
+                      )}
+                      {hp.maximumTransitDurationMinutes > 0 && (
                         <span className="px-2 py-0.5 rounded bg-surface-100 dark:bg-surface-800">
                           {lang(t.maxTransit)}:{" "}
                           <strong>
@@ -930,25 +770,26 @@ const OrderExpandedDetails: React.FC<{
                             {lang(t.minutes)}
                           </strong>
                         </span>
-                      ) : null}
-                      {hp?.requiredStorage && (
+                      )}
+                      {hp.requiredStorage && (
                         <span className="px-2 py-0.5 rounded bg-surface-100 dark:bg-surface-800">
                           {lang(t.requiredStorage)}: {hp.requiredStorage}
                         </span>
                       )}
-                      {hp?.preparationType && (
+                      {hp.preparationType && (
                         <span className="px-2 py-0.5 rounded bg-surface-100 dark:bg-surface-800">
                           {lang(t.prepType)}: {hp.preparationType}
                         </span>
                       )}
-                      {hp?.compatibilityGroup && (
+                      {hp.compatibilityGroup && (
                         <span className="px-2 py-0.5 rounded bg-surface-100 dark:bg-surface-800">
                           {lang(t.compatibilityGroup)}: {hp.compatibilityGroup}
                         </span>
                       )}
-                      {instructions && (
+                      {hp.handlingInstructions && (
                         <span className="w-full text-info-700 dark:text-info-300 bg-info-50 dark:bg-info-500/10 px-2.5 py-1 rounded-lg">
-                          {lang(t.handlingInstructions)}: {instructions}
+                          {lang(t.handlingInstructions)}:{" "}
+                          {hp.handlingInstructions}
                         </span>
                       )}
                     </div>
@@ -959,51 +800,46 @@ const OrderExpandedDetails: React.FC<{
           </div>
         )}
 
-        {/* Financial breakdown if present */}
-        {(d.subtotal !== undefined && d.subtotal !== null) ||
-        (d.deliveryFee !== undefined && d.deliveryFee !== null) ? (
-          <div className="pt-3 border-t border-surface-100 dark:border-surface-800 flex flex-wrap items-center justify-end gap-x-6 gap-y-1 text-xs">
-            {d.subtotal !== undefined && d.subtotal !== null && (
-              <span className="text-surface-500">
-                {lang(t.subtotal)}:{" "}
-                <strong className="text-surface-800 dark:text-surface-200 tabular-nums">
-                  {formatCurrency(d.subtotal)}
-                </strong>
-              </span>
-            )}
-            {d.deliveryFee !== undefined && d.deliveryFee !== null && (
-              <span className="text-surface-500">
-                {lang(t.deliveryFee)}:{" "}
-                <strong className="text-surface-800 dark:text-surface-200 tabular-nums">
-                  {formatCurrency(d.deliveryFee)}
-                </strong>
-              </span>
-            )}
-            {d.discount !== undefined &&
-              d.discount !== null &&
-              d.discount > 0 && (
-                <span className="text-success-600">
-                  {lang(t.discount)}: -
-                  <strong className="tabular-nums">
-                    {formatCurrency(d.discount)}
-                  </strong>
-                </span>
-              )}
-            <span className="text-surface-900 dark:text-white font-semibold">
-              {lang(t.total)}:{" "}
-              <strong className="tabular-nums">
-                {formatCurrency(d.totalAmount)}
+        {/* Financials */}
+        <div className="pt-3 border-t border-surface-100 dark:border-surface-800 flex flex-wrap items-center justify-end gap-x-6 gap-y-1 text-xs">
+          {typeof order.subtotal === "number" && (
+            <span className="text-surface-500">
+              {lang(t.subtotal)}:{" "}
+              <strong className="text-surface-800 dark:text-surface-200 tabular-nums">
+                {formatCurrency(order.subtotal)}
               </strong>
             </span>
-          </div>
-        ) : null}
+          )}
+          {typeof order.deliveryFee === "number" && (
+            <span className="text-surface-500">
+              {lang(t.deliveryFee)}:{" "}
+              <strong className="text-surface-800 dark:text-surface-200 tabular-nums">
+                {formatCurrency(order.deliveryFee)}
+              </strong>
+            </span>
+          )}
+          {typeof order.discount === "number" && order.discount > 0 && (
+            <span className="text-success-600">
+              {lang(t.discount)}: -
+              <strong className="tabular-nums">
+                {formatCurrency(order.discount)}
+              </strong>
+            </span>
+          )}
+          <span className="text-surface-900 dark:text-white font-semibold">
+            {lang(t.total)}:{" "}
+            <strong className="tabular-nums">
+              {formatCurrency(order.totalAmount)}
+            </strong>
+          </span>
+        </div>
       </div>
     </div>
   );
 };
 
 // ============================================
-// Assign/Reassign Modal
+// Assign / Reassign Modal (with Cash-Block Guard)
 // ============================================
 
 interface DriverSelectModalProps {
@@ -1014,6 +850,7 @@ interface DriverSelectModalProps {
   isSubmitting: boolean;
   isLoadingDrivers?: boolean;
   isReassign?: boolean;
+  isAr: boolean;
   onSelectDriver: (id: string) => void;
   onNotesChange: (notes: string) => void;
   onConfirm: () => void;
@@ -1029,6 +866,7 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
   isSubmitting,
   isLoadingDrivers = false,
   isReassign = false,
+  isAr,
   onSelectDriver,
   onNotesChange,
   onConfirm,
@@ -1042,6 +880,18 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isSubmitting, onCancel]);
+
+  const cash = isCashOrder(order);
+  const selectedDriver =
+    drivers.find((d) => d.driverId === selectedDriverId) ?? null;
+  const selectedBlocked = isDriverBlockedForOrder(order, selectedDriver);
+  const allBlockedForCash =
+    cash && drivers.length > 0 && drivers.every((d) => d.isBlockedForCashOrders);
+
+  const displayStoreName =
+    (isAr
+      ? order.storeNameAr || order.storeName
+      : order.storeName || order.storeNameAr) ?? "—";
 
   return (
     <div
@@ -1059,8 +909,8 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
             <h3 className="text-lg font-bold text-surface-900 dark:text-white">
               {isReassign ? lang(t.reassignTitle) : lang(t.assignTitle)}
             </h3>
-            <p className="text-xs text-surface-500 dark:text-surface-400 mt-0.5">
-              {order.orderNumber}
+            <p className="text-xs text-surface-500 dark:text-surface-400 mt-0.5 font-mono">
+              {order.orderNumber || `#${order.storeOrderId.slice(0, 8)}`}
             </p>
           </div>
           <button
@@ -1085,6 +935,7 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
             </svg>
           </button>
         </div>
+
         <div className="p-6 space-y-4">
           {/* Order Info */}
           <div className="p-4 rounded-xl bg-surface-50 dark:bg-surface-800/50 space-y-2">
@@ -1101,17 +952,37 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
                 {lang(t.store)}
               </span>
               <span className="text-sm font-medium text-surface-900 dark:text-surface-100">
-                {order.storeName || "—"}
+                {displayStoreName}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-xs text-surface-500 dark:text-surface-400">
                 {lang(t.amount)}
               </span>
-              <span className="text-sm font-semibold text-surface-900 dark:text-surface-100">
+              <span className="text-sm font-semibold text-surface-900 dark:text-surface-100 tabular-nums">
                 {formatCurrency(order.totalAmount)}
               </span>
             </div>
+            {order.paymentMethod && (
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-surface-500 dark:text-surface-400">
+                  {lang(t.paymentMethod)}
+                </span>
+                <span
+                  className={cn(
+                    "text-xs font-semibold px-2 py-0.5 rounded-full",
+                    cash
+                      ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                      : "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300",
+                  )}
+                >
+                  {cash ? lang(t.cashLabel) : lang(t.walletLabel)}
+                  {cash && (order.cashToCollect ?? 0) > 0
+                    ? ` · ${formatCurrency(order.cashToCollect)}`
+                    : ""}
+                </span>
+              </div>
+            )}
             {isReassign && order.driverName && (
               <div className="flex items-center justify-between">
                 <span className="text-xs text-surface-500 dark:text-surface-400">
@@ -1123,6 +994,13 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* All drivers cash-blocked banner */}
+          {allBlockedForCash && (
+            <div className="p-3 rounded-xl bg-error-50 dark:bg-error-500/10 border border-error-200 dark:border-error-500/20 text-error-700 dark:text-error-400 text-xs">
+              {lang(t.allDriversCashBlocked)}
+            </div>
+          )}
 
           {/* Driver Select */}
           <div className="space-y-1.5">
@@ -1154,19 +1032,6 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
               </div>
             ) : drivers.length === 0 ? (
               <div className="flex items-center gap-2 p-3 rounded-xl bg-warning-50 dark:bg-warning-500/10 border border-warning-200 dark:border-warning-500/20 text-warning-700 dark:text-warning-400 text-sm">
-                <svg
-                  className="w-4 h-4 flex-shrink-0"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.5}
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"
-                  />
-                </svg>
                 {lang(t.noDrivers)}
               </div>
             ) : (
@@ -1176,14 +1041,41 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
                 className="w-full rounded-xl py-3 px-4 bg-surface-100 dark:bg-surface-800 text-surface-900 dark:text-white border-2 border-transparent focus:outline-none focus:border-primary-500/50 transition-all text-sm cursor-pointer"
               >
                 <option value="">{lang(t.selectDriver)}</option>
-                {drivers.map((d) => (
-                  <option key={d.driverId} value={d.driverId}>
-                    {d.fullName}
-                    {d.phoneNumber ? ` — ${d.phoneNumber}` : ""}
-                    {d.vehicleType ? ` (${d.vehicleType})` : ""}
-                  </option>
-                ))}
+                {drivers.map((d) => {
+                  const blocked = isDriverBlockedForOrder(order, d);
+                  const balanceLabel =
+                    typeof d.walletBalance === "number"
+                      ? ` [${formatCurrency(d.walletBalance)}]`
+                      : "";
+                  return (
+                    <option
+                      key={d.driverId}
+                      value={d.driverId}
+                      disabled={blocked}
+                    >
+                      {d.fullName}
+                      {d.vehicleType ? ` (${d.vehicleType})` : ""}
+                      {balanceLabel}
+                      {blocked ? ` — ${lang(t.driverCashBlockedTag)}` : ""}
+                      {d.hasActiveInsurance === false
+                        ? ` — ${lang(t.driverNoInsuranceTag)}`
+                        : ""}
+                    </option>
+                  );
+                })}
               </select>
+            )}
+
+            {/* Selected driver warnings */}
+            {selectedBlocked && (
+              <p className="text-xs text-error-600 dark:text-error-400">
+                {lang(t.driverCashBlockedWarning)}
+              </p>
+            )}
+            {selectedDriver && selectedDriver.hasActiveInsurance === false && (
+              <p className="text-xs text-warning-700 dark:text-warning-400">
+                {lang(t.driverNoInsuranceWarning)}
+              </p>
             )}
           </div>
 
@@ -1206,7 +1098,7 @@ const DriverSelectModal: React.FC<DriverSelectModalProps> = ({
             <button
               type="button"
               onClick={onConfirm}
-              disabled={isSubmitting || !selectedDriverId}
+              disabled={isSubmitting || !selectedDriverId || selectedBlocked}
               className={cn(
                 "flex-1 px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-200",
                 "bg-primary-600 text-white hover:bg-primary-700 active:scale-[0.98]",
@@ -1411,19 +1303,6 @@ export const OrdersPage: React.FC = () => {
           role="alert"
           className="p-4 rounded-xl bg-error-50 dark:bg-error-950/30 border border-error-200 dark:border-error-800/50 flex items-center gap-3"
         >
-          <svg
-            className="w-5 h-5 text-error-500 flex-shrink-0"
-            fill="none"
-            viewBox="0 0 24 24"
-            strokeWidth={1.5}
-            stroke="currentColor"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"
-            />
-          </svg>
           <p className="text-sm text-error-700 dark:text-error-400 flex-1">
             {error?.message}
           </p>
@@ -1452,10 +1331,6 @@ export const OrdersPage: React.FC = () => {
                   <div className="skeleton h-4 w-48 rounded-lg" />
                 </div>
                 <div className="skeleton h-8 w-20 rounded-full" />
-                <div className="flex gap-2">
-                  <div className="skeleton h-9 w-20 rounded-xl" />
-                  <div className="skeleton h-9 w-20 rounded-xl" />
-                </div>
               </div>
             </div>
           ))
@@ -1495,6 +1370,8 @@ export const OrdersPage: React.FC = () => {
               (isAr
                 ? order.storeNameAr || order.storeName
                 : order.storeName || order.storeNameAr) ?? "—";
+            const cash = isCashOrder(order);
+            const isStoreDelivery = order.deliveryMode === "StoreDelivery";
 
             return (
               <div
@@ -1535,7 +1412,8 @@ export const OrdersPage: React.FC = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 mb-1 flex-wrap">
                           <span className="font-mono text-sm font-bold text-surface-900 dark:text-surface-100">
-                            {order.orderNumber ?? "—"}
+                            {order.orderNumber ||
+                              `#${order.storeOrderId.slice(0, 8)}`}
                           </span>
                           <span
                             className={cn(
@@ -1551,6 +1429,27 @@ export const OrdersPage: React.FC = () => {
                             />
                             {sConfig.label}
                           </span>
+                          {order.paymentMethod && (
+                            <span
+                              className={cn(
+                                "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold",
+                                cash
+                                  ? "bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/20"
+                                  : "bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20",
+                              )}
+                            >
+                              {cash
+                                ? `${lang(t.cashLabel)}${(order.cashToCollect ?? 0) > 0 ? ` · ${formatCurrency(order.cashToCollect)}` : ""}`
+                                : lang(t.walletLabel)}
+                            </span>
+                          )}
+                          {order.deliveryMode && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-surface-100 text-surface-600 dark:bg-surface-800 dark:text-surface-300">
+                              {isStoreDelivery
+                                ? lang(t.storeDelivery)
+                                : lang(t.tamamDelivery)}
+                            </span>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-surface-500 dark:text-surface-400">
                           <span>{order.customerName ?? "—"}</span>
@@ -1573,21 +1472,17 @@ export const OrdersPage: React.FC = () => {
                               <span className="text-surface-300 dark:text-surface-600">
                                 •
                               </span>
-                              <span className="flex items-center gap-1">
-                                <svg
-                                  className="w-3 h-3"
-                                  fill="none"
-                                  viewBox="0 0 24 24"
-                                  strokeWidth={1.5}
-                                  stroke="currentColor"
-                                >
-                                  <path
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"
-                                  />
-                                </svg>
-                                {order.driverName}
+                              <span>{order.driverName}</span>
+                            </>
+                          )}
+                          {order.readyForPickupAt && (
+                            <>
+                              <span className="text-surface-300 dark:text-surface-600">
+                                •
+                              </span>
+                              <span className="text-warning-600 dark:text-warning-400">
+                                {lang(t.readyAt)}:{" "}
+                                {getRelativeTime(order.readyForPickupAt)}
                               </span>
                             </>
                           )}
@@ -1609,48 +1504,50 @@ export const OrdersPage: React.FC = () => {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {activeTab === "pending" && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAssign(order)}
-                            disabled={assignOrder.isPending}
-                            className={cn(
-                              "px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-200",
-                              "bg-primary-600 text-white hover:bg-primary-700 active:scale-[0.98]",
-                              "dark:bg-primary-500 dark:hover:bg-primary-600",
-                              "shadow-sm hover:shadow-md",
-                              "disabled:opacity-50 disabled:cursor-not-allowed",
-                            )}
-                          >
-                            {lang(t.assign)}
-                          </button>
-                        )}
-                        {activeTab === "active" && (
-                          <>
+                      {!isStoreDelivery && (
+                        <div className="flex items-center gap-2">
+                          {activeTab === "pending" && (
                             <button
                               type="button"
-                              onClick={() => handleOpenReassign(order)}
-                              disabled={reassignOrder.isPending}
-                              className="px-4 py-2 rounded-xl text-xs font-semibold bg-surface-100 text-surface-700 hover:bg-surface-200 dark:bg-surface-800 dark:text-surface-300 dark:hover:bg-surface-700 active:scale-[0.98] transition-all duration-200"
+                              onClick={() => handleOpenAssign(order)}
+                              disabled={assignOrder.isPending}
+                              className={cn(
+                                "px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-200",
+                                "bg-primary-600 text-white hover:bg-primary-700 active:scale-[0.98]",
+                                "dark:bg-primary-500 dark:hover:bg-primary-600",
+                                "shadow-sm hover:shadow-md",
+                                "disabled:opacity-50 disabled:cursor-not-allowed",
+                              )}
                             >
-                              {lang(t.reassign)}
+                              {lang(t.assign)}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUnassign(
-                                  order.deliveryTripId ?? order.storeOrderId,
-                                )
-                              }
-                              disabled={unassignPending}
-                              className="px-4 py-2 rounded-xl text-xs font-semibold text-error-600 hover:bg-error-50 dark:text-error-400 dark:hover:bg-error-500/10 active:scale-[0.98] transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              {lang(t.unassign)}
-                            </button>
-                          </>
-                        )}
-                      </div>
+                          )}
+                          {activeTab === "active" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReassign(order)}
+                                disabled={reassignOrder.isPending}
+                                className="px-4 py-2 rounded-xl text-xs font-semibold bg-surface-100 text-surface-700 hover:bg-surface-200 dark:bg-surface-800 dark:text-surface-300 dark:hover:bg-surface-700 active:scale-[0.98] transition-all duration-200"
+                              >
+                                {lang(t.reassign)}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUnassign(
+                                    order.deliveryTripId ?? order.storeOrderId,
+                                  )
+                                }
+                                disabled={unassignPending}
+                                className="px-4 py-2 rounded-xl text-xs font-semibold text-error-600 hover:bg-error-50 dark:text-error-400 dark:hover:bg-error-500/10 active:scale-[0.98] transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {lang(t.unassign)}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       <button
                         type="button"
@@ -1679,13 +1576,8 @@ export const OrdersPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Expanded Panel */}
                 {isExpanded && (
-                  <OrderExpandedDetails
-                    order={order as SupervisorOrderExpandedDto}
-                    isAr={isAr}
-                    lang={lang}
-                  />
+                  <OrderExpandedDetails order={order} isAr={isAr} lang={lang} />
                 )}
               </div>
             );
@@ -1702,6 +1594,7 @@ export const OrdersPage: React.FC = () => {
           notes={assignNotes}
           isSubmitting={assignOrder.isPending}
           isLoadingDrivers={driversLoading}
+          isAr={isAr}
           onSelectDriver={setSelectedDriverId}
           onNotesChange={setAssignNotes}
           onConfirm={handleConfirmAssign}
@@ -1720,6 +1613,7 @@ export const OrdersPage: React.FC = () => {
           isSubmitting={reassignOrder.isPending}
           isLoadingDrivers={driversLoading}
           isReassign
+          isAr={isAr}
           onSelectDriver={setReassignDriverId}
           onNotesChange={setReassignNotes}
           onConfirm={handleConfirmReassign}

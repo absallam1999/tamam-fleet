@@ -36,6 +36,13 @@ export interface DriverDto {
   isOnline: boolean;
   isVerified: boolean;
   status: DriverStatus;
+
+  // V2 Insurance & Wallet fields
+  hasActiveInsurance: boolean;
+  insuranceValidUntil: string | null;
+  walletBalance: number;
+  isBlockedForCashOrders: boolean;
+
   vehicleType?: string;
   vehiclePlateNumber?: string;
   cityId?: string | null;
@@ -65,16 +72,24 @@ export interface DriverFilterParams {
 // Helpers
 // ============================================
 
+const TERMINAL_TRIP_STATUSES = new Set([
+  "delivered",
+  "cancelled",
+  "completed",
+  "partiallycompleted",
+  "failed",
+]);
+
 function deriveStatus(d: DriverSupervisionDto): DriverStatus {
   if (d.activeOrderId) {
     const s = (d.activeOrderStatus ?? "").toLowerCase();
-    if (s !== "delivered" && s !== "cancelled") return "on_trip";
+    if (!TERMINAL_TRIP_STATUSES.has(s)) return "on_trip";
   }
   if (d.isOnline) return "available";
   return "off_duty";
 }
 
-/** Map Driver */
+/** Map backend DriverSupervisionDto -> UI DriverDto */
 function mapDriver(d: DriverSupervisionDto): DriverDto {
   return {
     id: d.driverId,
@@ -83,6 +98,12 @@ function mapDriver(d: DriverSupervisionDto): DriverDto {
     isOnline: d.isOnline,
     isVerified: d.isVerified,
     status: deriveStatus(d),
+
+    hasActiveInsurance: Boolean(d.hasActiveInsurance),
+    insuranceValidUntil: d.insuranceValidUntil ?? null,
+    walletBalance: typeof d.walletBalance === "number" ? d.walletBalance : 0,
+    isBlockedForCashOrders: Boolean(d.isBlockedForCashOrders),
+
     vehicleType: d.vehicleType ?? undefined,
     vehiclePlateNumber: d.vehiclePlateNumber ?? undefined,
     cityId: d.cityId,
@@ -100,20 +121,39 @@ function mapDriver(d: DriverSupervisionDto): DriverDto {
   };
 }
 
+function unwrapPayload(raw: unknown): unknown {
+  let payload: any = raw;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      break;
+    }
+    if (Array.isArray(payload.items)) {
+      break;
+    }
+    if (payload.data !== undefined) {
+      payload = payload.data;
+      continue;
+    }
+    break;
+  }
+  return payload;
+}
+
 function extractPage(raw: unknown): {
   items: DriverSupervisionDto[];
   totalCount: number;
   totalPages: number;
 } {
-  if (Array.isArray(raw)) {
+  const unwrapped = unwrapPayload(raw);
+  if (Array.isArray(unwrapped)) {
     return {
-      items: raw as DriverSupervisionDto[],
-      totalCount: raw.length,
+      items: unwrapped as DriverSupervisionDto[],
+      totalCount: unwrapped.length,
       totalPages: 1,
     };
   }
-  if (raw && typeof raw === "object") {
-    const obj = raw as Partial<PagedResult<DriverSupervisionDto>> &
+  if (unwrapped && typeof unwrapped === "object") {
+    const obj = unwrapped as Partial<PagedResult<DriverSupervisionDto>> &
       Record<string, unknown>;
     const items = Array.isArray(obj.items)
       ? (obj.items as DriverSupervisionDto[])
@@ -144,9 +184,7 @@ export function useCreateDriver() {
     mutationFn: async (dto: SupervisorCreateDriverDto) => {
       const payload: SupervisorCreateDriverDto = { ...dto };
 
-      // ═══════════════════════════════════════════════════════════════
-      // Resolve cityId
-      // ═══════════════════════════════════════════════════════════════
+      // Resolve cityId from supervisor profile if omitted
       if (!payload.cityId) {
         let supervisorCityId = user?.cityId ?? null;
 
@@ -155,9 +193,9 @@ export function useCreateDriver() {
             const profileRes = await apiClient.get<SupervisorProfileDto>(
               ENDPOINTS.SUPERVISOR.PROFILE,
             );
-            supervisorCityId = profileRes.data?.cityId ?? null;
+            const profile = unwrapPayload(profileRes) as SupervisorProfileDto | null;
+            supervisorCityId = profile?.cityId ?? null;
 
-            // Sync the cache so this doesn't recur on the next call
             if (supervisorCityId) void refreshProfile();
           } catch (err) {
             if (import.meta.env.DEV) {
@@ -184,7 +222,7 @@ export function useCreateDriver() {
         ENDPOINTS.SUPERVISOR.CREATE_DRIVER,
         payload,
       );
-      return response.data;
+      return unwrapPayload(response) as DriverSupervisionDto;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [DRIVERS_KEY] });
@@ -220,7 +258,7 @@ export function useUpdateDriver() {
         ENDPOINTS.SUPERVISOR.UPDATE_DRIVER(driverId),
         dto,
       );
-      return response.data;
+      return unwrapPayload(response) as DriverSupervisionDto;
     },
     onSuccess: (_, { driverId }) => {
       queryClient.invalidateQueries({ queryKey: [DRIVERS_KEY] });
@@ -244,7 +282,7 @@ export function useUpdateDriver() {
 // Page hook
 // ============================================
 
-const MAX_PAGE_SIZE = 1000;
+const MAX_PAGE_SIZE = 100; // Matches SupervisorService.MaxPageSize
 
 export function useDriversPage() {
   const navigate = useNavigate();
@@ -273,7 +311,7 @@ export function useDriversPage() {
         ENDPOINTS.SUPERVISOR.DRIVERS,
         params as unknown as Record<string, string | number | boolean>,
       );
-      const page = extractPage(response.data);
+      const page = extractPage(response);
       return page.items.map(mapDriver);
     },
     staleTime: 30_000,
@@ -281,7 +319,7 @@ export function useDriversPage() {
 
   const deferredSearch = useDeferredValue(search);
 
-  // ── Client-side filter + sort ──
+  // Client-side filter + sort
   const filteredDrivers = useMemo(() => {
     if (!allDrivers) return [];
     let result = [...allDrivers];
@@ -300,11 +338,16 @@ export function useDriversPage() {
       result = result.filter((d) => d.status === filters.status);
     }
 
-    const sortBy = filters.sortBy || "fullName";
+    const sortBy = (filters.sortBy || "fullName") as keyof DriverDto;
     const sortOrder = filters.sortOrder || "asc";
     result.sort((a, b) => {
-      const aVal = String(a[sortBy as keyof DriverDto] ?? "").toLowerCase();
-      const bVal = String(b[sortBy as keyof DriverDto] ?? "").toLowerCase();
+      const aRaw = a[sortBy];
+      const bRaw = b[sortBy];
+      if (typeof aRaw === "number" && typeof bRaw === "number") {
+        return sortOrder === "asc" ? aRaw - bRaw : bRaw - aRaw;
+      }
+      const aVal = String(aRaw ?? "").toLowerCase();
+      const bVal = String(bRaw ?? "").toLowerCase();
       if (aVal < bVal) return sortOrder === "asc" ? -1 : 1;
       if (aVal > bVal) return sortOrder === "asc" ? 1 : -1;
       return 0;
@@ -401,7 +444,7 @@ export function useDriverDetail(driverId: string | undefined) {
       const response = await apiClient.get<DriverSupervisionDto>(
         ENDPOINTS.SUPERVISOR.DRIVER_BY_ID(driverId!),
       );
-      return mapDriver(response.data);
+      return mapDriver(unwrapPayload(response) as DriverSupervisionDto);
     },
     enabled: !!driverId,
     staleTime: 30_000,

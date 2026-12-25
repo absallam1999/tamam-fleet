@@ -144,6 +144,12 @@ export interface DriverSupervisionDto {
   isOnline: boolean;
   isVerified: boolean;
 
+  hasActiveInsurance: boolean;
+  insuranceValidUntil: string | null;
+
+  walletBalance: number;
+  isBlockedForCashOrders: boolean;
+
   currentLatitude: number;
   currentLongitude: number;
   rating: number;
@@ -207,16 +213,25 @@ export function deriveDriverStatus(d: DriverSupervisionDto): DriverLiveStatus {
 // ============================================================
 
 export const SUPERVISOR_ORDER_STATUS = {
-  Assigned: "Assigned",
+  PendingAcceptance: "PendingAcceptance",
+  AcceptanceTimeout: "AcceptanceTimeout",
+  Rejected: "Rejected",
   Accepted: "Accepted",
-  ArrivedAtStore: "ArrivedAtStore",
+  PreparationScheduled: "PreparationScheduled",
+  Preparing: "Preparing",
   ReadyForPickup: "ReadyForPickup",
   AssignedToTrip: "AssignedToTrip",
   PickedUp: "PickedUp",
   InTransit: "InTransit",
+  StoreDeliveryPending: "StoreDeliveryPending",
+  StorePreparingDispatch: "StorePreparingDispatch",
+  StoreOutForDelivery: "StoreOutForDelivery",
   Delivered: "Delivered",
   DeliveryFailed: "DeliveryFailed",
   Cancelled: "Cancelled",
+  // Legacy / alias statuses kept for safety
+  Assigned: "Assigned",
+  ArrivedAtStore: "ArrivedAtStore",
   Failed: "Failed",
 } as const;
 
@@ -272,6 +287,9 @@ export interface SupervisorOrderDto {
   discount?: number;
   totalAmount: number;
   specialInstructions?: string | null;
+
+  paymentMethod: string;
+  cashToCollect: number;
 
   driverId: string | null;
   driverName: string | null;

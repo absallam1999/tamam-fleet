@@ -4,9 +4,10 @@ import { useAuth } from "@app/providers/AuthProvider";
 import { useFleet } from "@app/providers/FleetProvider";
 import { useLanguage } from "@/shared/hooks/useLanguage";
 import { useDriversPage } from "@shared/hooks/useFleetDrivers";
-import { useFleetOrders } from "@shared/hooks/useFleetOrders";
+import { useFleetOrders, isCashOrder } from "@shared/hooks/useFleetOrders";
 import { cn } from "@shared/utils/cn";
-import { getRelativeTime } from "@shared/utils/formatters";
+import { formatCurrency, getRelativeTime } from "@shared/utils/formatters";
+import type { DriverStatus } from "@shared/hooks/useFleetDrivers";
 
 // ============================================
 // Translations
@@ -23,8 +24,6 @@ const t = {
   activeDrivers: { ar: "السائقين النشطين", en: "Active Drivers" },
   pendingOrders: { ar: "طلبات معلقة", en: "Pending Orders" },
   activeOrders: { ar: "طلبات نشطة", en: "Active Orders" },
-  revenueToday: { ar: "إيرادات اليوم", en: "Today's Revenue" },
-  driverRequests: { ar: "طلبات سائقين", en: "Driver Requests" },
   totalDrivers: { ar: "إجمالي السائقين", en: "Total Drivers" },
   completedToday: { ar: "اكتملت اليوم", en: "Completed Today" },
   needReview: { ar: "تحتاج مراجعة", en: "Need Review" },
@@ -40,83 +39,191 @@ const t = {
   recentOrders: { ar: "آخر الطلبات", en: "Recent Orders" },
   viewAll: { ar: "عرض الكل", en: "View All" },
   noRecentOrders: { ar: "لا توجد طلبات حديثة", en: "No recent orders" },
+  cashBadge: { ar: "كاش", en: "Cash" },
+  walletBadge: { ar: "محفظة", en: "Wallet" },
 
   // Driver list
   driverOverview: { ar: "نظرة على السائقين", en: "Driver Overview" },
   noDrivers: { ar: "لا يوجد سائقين", en: "No drivers available" },
-  tripsCount: { ar: "رحلة", en: "trips" },
+  deliveriesCount: { ar: "توصيلة", en: "deliveries" },
+  cashBlocked: { ar: "موقوف كاش", en: "Cash blocked" },
+  noInsurance: { ar: "بدون تأمين", en: "No insurance" },
 
-  // Statuses
-  pending: { ar: "قيد الانتظار", en: "Pending" },
-  accepted: { ar: "مقبول", en: "Accepted" },
-  preparing: { ar: "قيد التحضير", en: "Preparing" },
-  ready: { ar: "جاهز", en: "Ready" },
-  in_transit: { ar: "في الطريق", en: "In Transit" },
-  delivered: { ar: "تم التوصيل", en: "Delivered" },
-  cancelled: { ar: "ملغي", en: "Cancelled" },
+  // Order statuses (aligned to StoreOrderStatus enum)
+  statusPendingAcceptance: {
+    ar: "بانتظار قبول المتجر",
+    en: "Pending Acceptance",
+  },
+  statusAcceptanceTimeout: {
+    ar: "انتهت مهلة القبول",
+    en: "Acceptance Timeout",
+  },
+  statusRejected: { ar: "مرفوض", en: "Rejected" },
+  statusAccepted: { ar: "مقبول", en: "Accepted" },
+  statusPreparationScheduled: {
+    ar: "تحضير مجدول",
+    en: "Prep Scheduled",
+  },
+  statusPreparing: { ar: "قيد التحضير", en: "Preparing" },
+  statusReadyForPickup: { ar: "جاهز للاستلام", en: "Ready for Pickup" },
+  statusAssignedToTrip: { ar: "مضاف لرحلة", en: "Assigned to Trip" },
+  statusPickedUp: { ar: "تم الاستلام", en: "Picked Up" },
+  statusInTransit: { ar: "في الطريق", en: "In Transit" },
+  statusStoreDeliveryPending: {
+    ar: "توصيل متجر (معلق)",
+    en: "Store Delivery Pending",
+  },
+  statusStorePreparingDispatch: {
+    ar: "تجهيز إرسال المتجر",
+    en: "Store Dispatch Prep",
+  },
+  statusStoreOutForDelivery: {
+    ar: "خارج للتوصيل (المتجر)",
+    en: "Store Out for Delivery",
+  },
+  statusDelivered: { ar: "تم التوصيل", en: "Delivered" },
+  statusCancelled: { ar: "ملغي", en: "Cancelled" },
+  statusFailed: { ar: "فشل", en: "Failed" },
+  statusAssigned: { ar: "تم الإسناد", en: "Assigned" },
+  statusArrivedAtStore: { ar: "وصل للمتجر", en: "Arrived at Store" },
 
-  // Driver status
+  // Driver live statuses (matching deriveDriverStatus)
   driverAvailable: { ar: "متاح", en: "Available" },
   driverOnTrip: { ar: "في رحلة", en: "On Trip" },
-  driverOffDuty: { ar: "خارج الخدمة", en: "Off Duty" },
-  driverOnLeave: { ar: "في إجازة", en: "On Leave" },
-  driverSuspended: { ar: "موقوف", en: "Suspended" },
+  driverOffline: { ar: "غير متصل", en: "Offline" },
 
   refresh: { ar: "تحديث", en: "Refresh" },
-  retry: { ar: "إعادة المحاولة", en: "Retry" },
-  loading: { ar: "جاري تحميل البيانات...", en: "Loading data..." },
-};
+} as const;
 
 // ============================================
 // Status Config
 // ============================================
 
-const getOrderStatusConfig = (isAr: boolean) => ({
-  pending: {
-    label: isAr ? t.pending.ar : t.pending.en,
-    className:
-      "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
-    dot: "bg-warning-500",
-  },
-  accepted: {
-    label: isAr ? t.accepted.ar : t.accepted.en,
-    className:
-      "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
-    dot: "bg-info-500",
-  },
-  preparing: {
-    label: isAr ? t.preparing.ar : t.preparing.en,
-    className:
-      "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
-    dot: "bg-warning-500",
-  },
-  ready: {
-    label: isAr ? t.ready.ar : t.ready.en,
-    className:
-      "bg-success-50 text-success-700 border-success-200 dark:bg-success-500/10 dark:text-success-400 dark:border-success-500/20",
-    dot: "bg-success-500",
-  },
-  in_transit: {
-    label: isAr ? t.in_transit.ar : t.in_transit.en,
-    className:
-      "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
-    dot: "bg-primary-500",
-  },
-  delivered: {
-    label: isAr ? t.delivered.ar : t.delivered.en,
-    className:
-      "bg-success-50 text-success-700 border-success-200 dark:bg-success-500/10 dark:text-success-400 dark:border-success-500/20",
-    dot: "bg-success-500",
-  },
-  cancelled: {
-    label: isAr ? t.cancelled.ar : t.cancelled.en,
-    className:
-      "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-    dot: "bg-error-500",
-  },
-});
+const getOrderStatusConfig = (
+  isAr: boolean,
+): Record<string, { label: string; className: string; dot: string }> => {
+  const tr = (key: keyof typeof t) => (isAr ? t[key].ar : t[key].en);
+  return {
+    PendingAcceptance: {
+      label: tr("statusPendingAcceptance"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    AcceptanceTimeout: {
+      label: tr("statusAcceptanceTimeout"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Rejected: {
+      label: tr("statusRejected"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Accepted: {
+      label: tr("statusAccepted"),
+      className:
+        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
+      dot: "bg-info-500",
+    },
+    PreparationScheduled: {
+      label: tr("statusPreparationScheduled"),
+      className:
+        "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-500/20",
+      dot: "bg-purple-500",
+    },
+    Preparing: {
+      label: tr("statusPreparing"),
+      className:
+        "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-400 dark:border-purple-500/20",
+      dot: "bg-purple-500",
+    },
+    ReadyForPickup: {
+      label: tr("statusReadyForPickup"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    AssignedToTrip: {
+      label: tr("statusAssignedToTrip"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    PickedUp: {
+      label: tr("statusPickedUp"),
+      className:
+        "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
+      dot: "bg-primary-500",
+    },
+    InTransit: {
+      label: tr("statusInTransit"),
+      className:
+        "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
+      dot: "bg-primary-500",
+    },
+    StoreDeliveryPending: {
+      label: tr("statusStoreDeliveryPending"),
+      className:
+        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
+      dot: "bg-info-500",
+    },
+    StorePreparingDispatch: {
+      label: tr("statusStorePreparingDispatch"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    StoreOutForDelivery: {
+      label: tr("statusStoreOutForDelivery"),
+      className:
+        "bg-primary-50 text-primary-700 border-primary-200 dark:bg-primary-500/10 dark:text-primary-400 dark:border-primary-500/20",
+      dot: "bg-primary-500",
+    },
+    Delivered: {
+      label: tr("statusDelivered"),
+      className:
+        "bg-success-50 text-success-700 border-success-200 dark:bg-success-500/10 dark:text-success-400 dark:border-success-500/20",
+      dot: "bg-success-500",
+    },
+    DeliveryFailed: {
+      label: tr("statusFailed"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Cancelled: {
+      label: tr("statusCancelled"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+    Assigned: {
+      label: tr("statusAssigned"),
+      className:
+        "bg-info-50 text-info-700 border-info-200 dark:bg-info-500/10 dark:text-info-400 dark:border-info-500/20",
+      dot: "bg-info-500",
+    },
+    ArrivedAtStore: {
+      label: tr("statusArrivedAtStore"),
+      className:
+        "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
+      dot: "bg-warning-500",
+    },
+    Failed: {
+      label: tr("statusFailed"),
+      className:
+        "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
+      dot: "bg-error-500",
+    },
+  };
+};
 
-const getDriverStatusConfig = (isAr: boolean) => ({
+const getDriverStatusConfig = (
+  isAr: boolean,
+): Record<DriverStatus, { label: string; className: string; dot: string }> => ({
   available: {
     label: isAr ? t.driverAvailable.ar : t.driverAvailable.en,
     className:
@@ -130,22 +237,10 @@ const getDriverStatusConfig = (isAr: boolean) => ({
     dot: "bg-primary-500",
   },
   off_duty: {
-    label: isAr ? t.driverOffDuty.ar : t.driverOffDuty.en,
+    label: isAr ? t.driverOffline.ar : t.driverOffline.en,
     className:
       "bg-surface-100 text-surface-600 border-surface-200 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-700",
     dot: "bg-surface-400",
-  },
-  on_leave: {
-    label: isAr ? t.driverOnLeave.ar : t.driverOnLeave.en,
-    className:
-      "bg-warning-50 text-warning-700 border-warning-200 dark:bg-warning-500/10 dark:text-warning-400 dark:border-warning-500/20",
-    dot: "bg-warning-500",
-  },
-  suspended: {
-    label: isAr ? t.driverSuspended.ar : t.driverSuspended.en,
-    className:
-      "bg-error-50 text-error-700 border-error-200 dark:bg-error-500/10 dark:text-error-400 dark:border-error-500/20",
-    dot: "bg-error-500",
   },
 });
 
@@ -162,7 +257,6 @@ export const DashboardHome: React.FC = () => {
   const isAr = currentLanguage === "ar";
   const lang = (obj: { ar: string; en: string }) => (isAr ? obj.ar : obj.en);
 
-  // Use existing hooks for data
   const {
     drivers,
     isLoading: driversLoading,
@@ -189,16 +283,13 @@ export const DashboardHome: React.FC = () => {
     return () => clearInterval(interval);
   }, [refetchDrivers, refetchPending, refetchActive]);
 
-  // Derived stats from FleetProvider
   const stats = fleetStats;
 
-  // Get recent orders (pending + active, limited to 5)
-  const recentOrders = useMemo(() => {
-    const all = [...(pendingOrders || []), ...(activeOrders || [])].slice(0, 5);
-    return all;
-  }, [pendingOrders, activeOrders]);
+  const recentOrders = useMemo(
+    () => [...(pendingOrders || []), ...(activeOrders || [])].slice(0, 5),
+    [pendingOrders, activeOrders],
+  );
 
-  // Get top 4 drivers (from current page)
   const topDrivers = useMemo(() => drivers?.slice(0, 4) ?? [], [drivers]);
 
   const handleRefresh = () => {
@@ -434,7 +525,7 @@ export const DashboardHome: React.FC = () => {
               >
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-base font-semibold text-surface-900 dark:text-surface-100">
-                    {area.areaName}
+                    {area.areaName ?? "—"}
                   </h3>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-400">
                     <span className="w-1.5 h-1.5 rounded-full bg-primary-500" />
@@ -511,9 +602,8 @@ export const DashboardHome: React.FC = () => {
             <div className="space-y-1">
               {topDrivers.map((driver) => {
                 const config =
-                  driverStatusConfig[
-                    driver.status as keyof typeof driverStatusConfig
-                  ] || driverStatusConfig.off_duty;
+                  driverStatusConfig[driver.status] ??
+                  driverStatusConfig.off_duty;
                 return (
                   <div
                     key={driver.id}
@@ -538,21 +628,46 @@ export const DashboardHome: React.FC = () => {
                       <p className="text-sm font-medium text-surface-900 dark:text-surface-100 truncate">
                         {driver.fullName}
                       </p>
-                      <div className="flex items-center gap-1.5 mt-0.5">
+                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                         <span
                           className={cn("w-1.5 h-1.5 rounded-full", config.dot)}
                         />
                         <span className="text-xs text-surface-500 dark:text-surface-400">
                           {config.label}
                         </span>
+                        {driver.isBlockedForCashOrders && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-error-50 text-error-600 dark:bg-error-500/10 dark:text-error-400">
+                            {lang(t.cashBlocked)}
+                          </span>
+                        )}
+                        {!driver.hasActiveInsurance && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-warning-50 text-warning-700 dark:bg-warning-500/10 dark:text-warning-400">
+                            {lang(t.noInsurance)}
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <div className="text-right flex-shrink-0">
-                      <span className="text-sm font-semibold text-surface-900 dark:text-surface-100">
-                        {driver.totalTrips || 0}
+                    <div
+                      className={cn(
+                        "flex-shrink-0",
+                        isAr ? "text-left" : "text-right",
+                      )}
+                    >
+                      <span className="text-sm font-semibold text-surface-900 dark:text-surface-100 tabular-nums">
+                        {driver.totalTrips ?? 0}
                       </span>
                       <p className="text-[10px] text-surface-400 dark:text-surface-500">
-                        {lang(t.tripsCount)}
+                        {lang(t.deliveriesCount)}
+                      </p>
+                      <p
+                        className={cn(
+                          "text-[10px] font-medium tabular-nums",
+                          driver.walletBalance < 0
+                            ? "text-error-500"
+                            : "text-success-600 dark:text-success-400",
+                        )}
+                      >
+                        {formatCurrency(driver.walletBalance)}
                       </p>
                     </div>
                     <svg
@@ -624,24 +739,42 @@ export const DashboardHome: React.FC = () => {
             <div className="divide-y divide-surface-100 dark:divide-surface-800">
               {recentOrders.map((order) => {
                 const sConfig =
-                  orderStatusConfig[
-                    order.status as keyof typeof orderStatusConfig
-                  ] || orderStatusConfig.pending;
+                  orderStatusConfig[order.status ?? ""] ??
+                  orderStatusConfig.Assigned;
+                const displayStoreName =
+                  (isAr
+                    ? order.storeNameAr || order.storeName
+                    : order.storeName || order.storeNameAr) ?? "—";
+                const cash = isCashOrder(order);
+
                 return (
                   <div
-                    key={order.orderId}
+                    key={order.storeOrderId}
                     onClick={() => navigate("/dashboard/orders")}
-                    className="flex items-center gap-4 px-6 py-3.5 hover:bg-surface-50 dark:hover:bg-surface-800/30 transition-colors cursor-pointer group"
+                    className="flex items-center gap-3 px-6 py-3.5 hover:bg-surface-50 dark:hover:bg-surface-800/30 transition-colors cursor-pointer group"
                   >
-                    <span className="font-mono text-xs font-semibold text-surface-900 dark:text-surface-100 w-20 flex-shrink-0">
-                      {order.orderNumber || `#${order.orderId?.slice(0, 8) ?? ""}`}
+                    <span className="font-mono text-xs font-semibold text-surface-900 dark:text-surface-100 w-24 flex-shrink-0 truncate">
+                      {order.orderNumber ||
+                        `#${order.storeOrderId.slice(0, 8)}`}
                     </span>
                     <span className="text-sm text-surface-700 dark:text-surface-300 flex-1 min-w-0 truncate">
-                      {order.customerName}
+                      {order.customerName ?? "—"}
                     </span>
                     <span className="text-sm text-surface-500 dark:text-surface-400 hidden sm:block flex-1 min-w-0 truncate">
-                      {order.storeName}
+                      {displayStoreName}
                     </span>
+                    {order.paymentMethod && (
+                      <span
+                        className={cn(
+                          "hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium flex-shrink-0",
+                          cash
+                            ? "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400"
+                            : "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400",
+                        )}
+                      >
+                        {cash ? lang(t.cashBadge) : lang(t.walletBadge)}
+                      </span>
+                    )}
                     <span
                       className={cn(
                         "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border flex-shrink-0",
@@ -653,11 +786,16 @@ export const DashboardHome: React.FC = () => {
                       />
                       {sConfig.label}
                     </span>
-                    <span className="text-xs text-surface-400 dark:text-surface-500 w-16 text-right flex-shrink-0">
+                    <span
+                      className={cn(
+                        "text-xs text-surface-400 dark:text-surface-500 w-16 flex-shrink-0",
+                        isAr ? "text-left" : "text-right",
+                      )}
+                    >
                       {getRelativeTime(order.createdAt)}
                     </span>
                     <svg
-                      className="w-4 h-4 text-surface-300 dark:text-surface-600 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                      className="w-4 h-4 text-surface-300 dark:text-surface-600 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 rtl:rotate-180"
                       fill="none"
                       viewBox="0 0 24 24"
                       strokeWidth={2}

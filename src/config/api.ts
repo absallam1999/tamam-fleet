@@ -44,7 +44,6 @@ export const ENDPOINTS = {
       `/api/supervisor/driver-requests/${id}/reject`,
 
     ORDERS: "/api/supervisor/orders",
-    ORDER_BY_ID: (orderId: string) => `/api/supervisor/orders/${orderId}`,
     ORDERS_UNASSIGNED: "/api/supervisor/orders/unassigned",
     ASSIGN_ORDER: "/api/supervisor/orders/assign",
     REASSIGN_ORDER: (orderId: string) =>
@@ -61,7 +60,7 @@ export const ENDPOINTS = {
     TRANSACTIONS: "/api/wallet/transactions",
     TRANSACTION_BY_ID: (id: string) => `/api/wallet/transactions/${id}`,
     WITHDRAWALS: "/api/wallet/withdrawals",
-    WITHDRAWAL_BY_ID: (id: string) => `/api/wallet/withdrawals/${id}`
+    WITHDRAWAL_BY_ID: (id: string) => `/api/wallet/withdrawals/${id}`,
   },
 
   // ============================================
